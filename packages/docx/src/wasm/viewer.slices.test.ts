@@ -4,7 +4,7 @@ import { resolve } from 'node:path';
 import { zstdDecompressSync } from 'node:zlib';
 import * as fonts from '@betteroffice/fonts';
 import type { BundledFontLoader, BundledFontProvider } from '../layout/measure/fontRegistry';
-import type { DisplayList } from '../layout/render';
+import type { DisplayList, DisplayPage } from '../layout/render';
 import { configureDefaultFonts, initWasm, openDocumentViewer } from '../viewer';
 import { preloadOpcWasm, rezipContainer } from './opc';
 import * as viewerModule from './viewer';
@@ -358,6 +358,7 @@ test('pages handed over as they are built end as a whole open\'s, a later page\'
   recordingFonts(true);
   const arrived: number[] = [];
   const received: unknown[] = [];
+  const sent: WeakRef<DisplayPage>[] = [];
   const outlines = new Map<string, number>();
   const handle = await openDocumentViewer(bytes, {
     progressive: {
@@ -366,16 +367,20 @@ test('pages handed over as they are built end as a whole open\'s, a later page\'
         for (const page of pages) {
           arrived.push(page.pageIndex);
           received[page.pageIndex] = structuredClone(page);
+          sent.push(new WeakRef(page));
         }
         for (const face of slicedFaces) outlines.set(face.family, face.bytes.byteLength);
       },
     },
   });
   expect(whole.displayList().pages).toHaveLength(2);
-  // Page 1 again once page 2's marker named the face after Calibri.
+  // Page 1 again once page 2's marker named the face after Calibri, built
+  // afresh: the viewer keeps none of the pages it handed over (Q864 A).
   expect(arrived).toEqual([0, 1, 0]);
   expect(samePages(received)).toBe(samePages(whole.displayList().pages));
-  expect(samePages(handle.displayList().pages)).toBe(samePages(whole.displayList().pages));
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  Bun.gc(true);
+  expect(sent.filter((page) => page.deref() !== undefined)).toEqual([]);
   const faces = handle.slicedFaces();
   expect(faces.map((face) => new Uint8Array(face.bytes))).toEqual(whole.slicedFaces().map((face) => new Uint8Array(face.bytes)));
   expect([...outlines.values()]).toEqual(faces.map((face) => face.bytes.byteLength));
@@ -456,7 +461,6 @@ test('a body cut after its first pages hands them over before the rest is laid o
     });
     expect(steps.slice(0, 3)).toEqual(['pages 0-2', 'layout', 'pages 2-10']);
     expect(samePages(received)).toBe(samePages(whole.displayList().pages));
-    expect(samePages(handle.displayList().pages)).toBe(samePages(whole.displayList().pages));
     expect(handle.slicedFaces().map((face) => new Uint8Array(face.bytes))).toEqual(
       whole.slicedFaces().map((face) => new Uint8Array(face.bytes))
     );

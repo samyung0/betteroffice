@@ -30,6 +30,7 @@ export interface DocxViewerSlicedFace {
 }
 
 export interface DocxViewerHandle {
+  /** Every page; a progressive open keeps none and throws (Q864 A). */
   displayList(pageGap?: number): DisplayList;
   /**
    * The sliced (CJK) faces the layout measured with. A painter registers
@@ -82,7 +83,7 @@ export interface DocxViewerOptions {
    * batch once its sliced faces hold its outlines. A first page the whole
    * layout draws otherwise (its page-count fields) comes again. A body that
    * can't be cut is laid out whole first, as `firstPages` then sees. The
-   * handle resolves after the last batch.
+   * handle resolves after the last batch, keeping none of the pages (Q864 A).
    */
   progressive?: {
     firstPages(sizes: readonly DocxPageSize[], width: number): number;
@@ -208,8 +209,8 @@ let opens = 0;
  * (the painter's) can draw for them. Text the painter shapes itself (list
  * markers, watermarks) counts for the face it paints with (`textSlicedFaces`,
  * by `chains`), and its CSS font is rewritten to name that face by its private
- * family, as the families of the pages so far give it; `finish` rewrites the
- * earlier pages a later one's text renamed.
+ * family, as the families of the pages so far give it; `finish` builds again
+ * the earlier pages a later one's text renamed.
  */
 function slicedOutlines(faces: ReadonlyMap<number, SlicedFontFace>, chains: Readonly<Record<string, number[]>>) {
   // Each face once, with the revision a batch last returned it at.
@@ -218,16 +219,26 @@ function slicedOutlines(faces: ReadonlyMap<number, SlicedFontFace>, chains: Read
   if (wanted.size > 0) opens += 1;
   const names = new Map([...wanted.keys()].map((face, index) => [face, `BetterOffice Sliced ${opens}.${index}`]));
   const families = new Map<string, string | string[]>();
-  // Every rewritable font as the layout wrote it, to rewrite again under the final families.
-  let written: Array<{ page: DisplayPage; node: { font: string }; font: string }> = [];
-  const rewrite = (node: { font: string }, font: string) => {
-    const next = withFontFamilies(font, families);
-    if (next === node.font) return false;
-    node.font = next;
-    return true;
+  // By page index, each rewritable font as the layout wrote it and as named;
+  // the pages themselves are not kept (Q864 A).
+  const written = new Map<number, Map<string, string>>();
+  /** Names `page`'s fonts under the families so far. */
+  const name = (page: DisplayPage) => {
+    const fonts = new Map<string, string>();
+    const rewrite = (node: { font: string }) => {
+      const font = node.font;
+      node.font = withFontFamilies(font, families);
+      fonts.set(font, node.font);
+    };
+    forEachTextPrimitive(page, (text) => {
+      rewrite(text);
+      const leader = text.leaderGlyphs;
+      if (typeof leader?.font === 'string') rewrite(leader as { font: string });
+    });
+    written.set(page.pageIndex, fonts);
   };
   return {
-    /** Names `pages`' fonts at once and resolves once their outlines are in. */
+    /** Names `pages`' fonts at once and resolves once their outlines are in; a page that comes again is named afresh. */
     async add(pages: readonly DisplayPage[]): Promise<void> {
       if (wanted.size === 0) return;
       const drawn = new Map<number, { glyphs: Set<number>; characters: Set<string> }>();
@@ -246,23 +257,9 @@ function slicedOutlines(faces: ReadonlyMap<number, SlicedFontFace>, chains: Read
         }
         slicedFontFamilies(painted, (id) => names.get(faces.get(id)!.face), families);
       }
-      const from = written.length;
-      for (const page of pages) {
-        forEachTextPrimitive(page, (text) => {
-          written.push({ page, node: text, font: text.font });
-          const leader = text.leaderGlyphs;
-          if (typeof leader?.font === 'string') written.push({ page, node: leader as { font: string }, font: leader.font });
-        });
-      }
-      for (const { node, font } of written.slice(from)) rewrite(node, font);
+      for (const page of pages) name(page);
       await Promise.all([...needs].map(([face, { glyphs, characters }]) =>
         Promise.all([face.ensureGlyphs(glyphs), face.ensureText([...characters].join(''))])));
-    },
-    /** `add` for pages built again: the pages they replace are no longer rewritten. */
-    replace(pages: readonly DisplayPage[]): Promise<void> {
-      const indices = new Set(pages.map((page) => page.pageIndex));
-      written = written.filter(({ page }) => !indices.has(page.pageIndex));
-      return this.add(pages);
     },
     /** The faces whose outlines grew since the last call, each with every outline loaded so far. */
     grown(): Omit<DocxViewerSlicedFace, 'files'>[] {
@@ -272,11 +269,15 @@ function slicedOutlines(faces: ReadonlyMap<number, SlicedFontFace>, chains: Read
         return [{ slices: entry.slices, family: names.get(face)!, bytes: face.bytes() }];
       });
     },
-    /** The pages added before the families took their final names whose fonts those names change, rewritten. */
-    finish(): DisplayPage[] {
-      const changed = new Set<DisplayPage>();
-      for (const { page, node, font } of written) if (rewrite(node, font)) changed.add(page);
-      return [...changed];
+    /** The pages named before the families took their final names whose fonts those names change, as `build` builds them again, named under them. */
+    finish(build: (pageIndex: number) => DisplayPage): DisplayPage[] {
+      const renamed = [...written].filter(([, fonts]) =>
+        [...fonts].some(([font, named]) => withFontFamilies(font, families) !== named));
+      return renamed.map(([index]) => {
+        const page = build(index);
+        name(page);
+        return page;
+      });
     },
     /** Every face with all its outlines so far. */
     faces(): DocxViewerSlicedFace[] {
@@ -298,7 +299,9 @@ export async function openDocumentViewer(
   const module = await loadModule();
   const document = module.openViewDocument(bytes);
   let pageGap: number;
+  // A whole open's pages; a progressive one hands each batch over and keeps none.
   let list: DisplayList | null = null;
+  let renamed: DisplayPage[] = [];
   let outlines!: ReturnType<typeof slicedOutlines>;
   // The widest page of the document, with each batch of `progressive`.
   let width = 0;
@@ -361,7 +364,6 @@ export async function openDocumentViewer(
     if (first) {
       const batch = JSON.parse(document.displayPagesJson(0, first)) as DisplayList;
       firstJson = batch.pages.map((page) => JSON.stringify(page));
-      list = { ...batch, pages: [...batch.pages] };
       deliver(batch.pages, outlines.add(batch.pages));
       await delivered;
     }
@@ -373,8 +375,8 @@ export async function openDocumentViewer(
       const again = (JSON.parse(document.displayPagesJson(0, first)) as DisplayList).pages.filter(
         (page, index) => JSON.stringify(page) !== firstJson[index]
       );
-      for (const page of again) list!.pages[page.pageIndex] = page;
-      if (again.length > 0) deliver(again, outlines.replace(again));
+      firstJson = [];
+      if (again.length > 0) deliver(again, outlines.add(again));
     }
     let next = first + PAGE_BATCH;
     if (progressive && !first) {
@@ -383,17 +385,21 @@ export async function openDocumentViewer(
       next = Math.max(1, Math.floor(progressive.firstPages(all, width)));
     }
     // At least one call, so a document of no pages still gets its list.
-    for (let start = first; start < pageCount || !list; start = next, next += PAGE_BATCH) {
+    for (let start = first; start < pageCount || start === 0; start = next, next += PAGE_BATCH) {
       const batch = JSON.parse(document.displayPagesJson(start, Math.min(next, pageCount))) as DisplayList;
-      if (list) list.pages.push(...batch.pages);
-      else list = { ...batch, pages: [...batch.pages] };
-      if (!progressive) continue;
+      if (!progressive) {
+        if (list) list.pages.push(...batch.pages);
+        else list = { ...batch, pages: [...batch.pages] };
+        continue;
+      }
       deliver(batch.pages, outlines.add(batch.pages));
       // A batch whose outlines are loaded goes before the next is built; one
       // still fetching lets the next build meanwhile.
       await (start === 0 ? delivered : Promise.race([delivered, new Promise((resolve) => setTimeout(resolve, 0))]));
     }
     await delivered;
+    // Built again while the engine is here: none was kept.
+    if (progressive) renamed = outlines.finish((index) => (JSON.parse(document.displayPagesJson(index, index + 1)) as DisplayList).pages[0]!);
   } catch (error) {
     // A trap (out of memory) leaves the document borrowed, so free() throws
     // too; the trap's error is the one to report.
@@ -405,26 +411,24 @@ export async function openDocumentViewer(
   // Every page is built: the engine goes now, not on dispose.
   document.free();
   if (!options.progressive) await outlines.add(list!.pages);
-  else {
-    const renamed = outlines.finish();
-    if (renamed.length > 0) options.progressive.onPages({ pages: renamed, slicedFaces: outlines.grown(), width });
-  }
-  let sliced = outlines.faces();
+  else if (renamed.length > 0) options.progressive.onPages({ pages: renamed, slicedFaces: outlines.grown(), width });
+  let sliced: DocxViewerSlicedFace[] | null = outlines.faces();
   return {
     displayList(gap) {
-      if (!list) throw new Error('DOCX viewer handle is disposed');
+      if (!sliced) throw new Error('DOCX viewer handle is disposed');
+      if (!list) throw new Error('A progressive DOCX view keeps no display list');
       if (gap !== undefined && gap !== pageGap) {
         throw new Error('DOCX view page gap is fixed when the document opens');
       }
       return list;
     },
     slicedFaces() {
-      if (!list) throw new Error('DOCX viewer handle is disposed');
+      if (!sliced) throw new Error('DOCX viewer handle is disposed');
       return sliced;
     },
     dispose() {
       list = null;
-      sliced = [];
+      sliced = null;
     },
   };
 }
