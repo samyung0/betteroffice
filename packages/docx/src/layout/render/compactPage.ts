@@ -8,7 +8,8 @@ export interface CompactDisplayPage {
   pageIndex: number;
   width: number;
   height: number;
-  /** The page, built afresh on each call: the caller drops it when done. */
+  /** The page, decoded afresh while it is kept compact: the caller reads it
+   * and drops it when done. */
   decode(): DisplayPage;
 }
 
