@@ -12,12 +12,11 @@ import {
 import { findVerticalScrollParentOrRoot } from '@betteroffice/docx/utils/findVerticalScrollParent';
 import {
   displayPageRevision,
-  nearDisplayPages,
+  NearDisplayPages,
   presentDisplayPageBackBuffer,
   rasterizeDisplayPageToBackBuffer,
   GlyphCache,
   loadGlyphOutlineProvider,
-  type DisplayPage,
   type GlyphOutlineProvider,
   type ImageResolver,
   type RetainedFrame,
@@ -219,7 +218,7 @@ const CanvasPageSurface = memo(function CanvasPageSurface({
 }: {
   page: ShownDisplayPage;
   /** Decodes a compact page near the viewport. */
-  near: (page: ShownDisplayPage) => DisplayPage;
+  near: NearDisplayPages;
   /** `displayPageRevision(page)`: the mirror and overlay hold its positions. */
   revision: number;
   pageKey: string;
@@ -255,7 +254,7 @@ const CanvasPageSurface = memo(function CanvasPageSurface({
       />
       {interactive ? (
         <CanvasInteractiveOverlay
-          page={near(page)}
+          page={near.use(page)}
           revision={revision}
           zoom={zoom}
           defer={deferChrome}
@@ -332,7 +331,9 @@ export function CanvasPagesView({
   }, []);
   const transferredCanvasesRef = useRef(new WeakSet<HTMLCanvasElement>());
   const [replayState] = useState(() => new CanvasReplayState());
-  const [near] = useState(() => nearDisplayPages(NEAR_DECODED_PAGES));
+  const [near] = useState(() => new NearDisplayPages(NEAR_DECODED_PAGES));
+  // A new layout's pages replace the ones kept decoded.
+  useEffect(() => near.retain(displayList.pages), [displayList, near]);
   const offscreenSignatureRef = useRef('');
   const replayGenerationRef = useRef(0);
   const [offscreenFailed, setOffscreenFailed] = useState(false);
@@ -566,6 +567,30 @@ export function CanvasPagesView({
 
   const windowStart = effectiveWindow?.start ?? -1;
   const windowEnd = effectiveWindow?.end ?? -1;
+  // The compact page next to enter the window, in the direction it moved (down
+  // from the first), decodes at idle: the scroll frame mounting it finds it kept.
+  const warmedWindowRef = useRef({ start: -1, end: -1 });
+  useEffect(() => {
+    const moved = warmedWindowRef.current;
+    warmedWindowRef.current = { start: windowStart, end: windowEnd };
+    if (windowStart < 0) return;
+    const next =
+      windowEnd > moved.end
+        ? displayList.pages[windowEnd + 1]
+        : windowStart < moved.start
+          ? displayList.pages[windowStart - 1]
+          : undefined;
+    if (!next || !('decode' in next)) return;
+    const warm = (): void => {
+      near.use(next);
+    };
+    if (typeof requestIdleCallback === 'function') {
+      const id = requestIdleCallback(warm);
+      return () => cancelIdleCallback(id);
+    }
+    const id = setTimeout(warm, 150);
+    return () => clearTimeout(id);
+  }, [displayList, near, windowStart, windowEnd]);
   useEffect(() => {
     // The window measurement lands pre-paint (layout effect) and re-runs this
     // effect; rastering before it exists would process every page.
@@ -659,7 +684,7 @@ export function CanvasPagesView({
         retainedPage ? undefined : { drawn: page, revision: revisionOf(page) }
       );
       if (!presentation) continue;
-      const content = near(page);
+      const content = near.use(page);
       // Raster off-DOM first. The connected canvas keeps its previous pixels
       // until every damaged page has finished all async image/glyph work.
       const buffer = document.createElement('canvas');

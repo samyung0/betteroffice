@@ -34,7 +34,7 @@ export { loadGlyphOutlineProvider } from './glyphOutlineWasm';
 
 export {
   displayPageContent,
-  nearDisplayPages,
+  NearDisplayPages,
   type CompactDisplayPage,
   type ShownDisplayPage,
 } from './compactPage';

@@ -22,18 +22,32 @@ export function displayPageContent(page: ShownDisplayPage): DisplayPage {
 }
 
 /**
- * Decodes compact pages through a cache of the last `bound` used, for the
- * pages near the viewport: a page painted again (a zoom, outlines arriving) or
- * given its positioned mirror decodes once, and one used longest ago goes.
+ * Compact pages near the viewport, decoded once and kept while among the last
+ * `bound` used: a page painted again (a zoom, outlines arriving) or given its
+ * positioned mirror decodes once, and one used longest ago goes.
  */
-export function nearDisplayPages(bound: number): (page: ShownDisplayPage) => DisplayPage {
-  const decoded = new Map<CompactDisplayPage, DisplayPage>();
-  return (page) => {
+export class NearDisplayPages {
+  private readonly decoded = new Map<CompactDisplayPage, DisplayPage>();
+
+  constructor(private readonly bound: number) {}
+
+  /** The page, a compact one decoded unless kept, now the one used last. */
+  use(page: ShownDisplayPage): DisplayPage {
     if (!('decode' in page)) return page;
-    const content = decoded.get(page) ?? page.decode();
-    decoded.delete(page);
-    decoded.set(page, content);
-    if (decoded.size > bound) decoded.delete(decoded.keys().next().value!);
+    const content = this.decoded.get(page) ?? page.decode();
+    this.decoded.delete(page);
+    this.decoded.set(page, content);
+    if (this.decoded.size > this.bound) this.decoded.delete(this.decoded.keys().next().value!);
     return content;
-  };
+  }
+
+  /** The page, a compact one kept or else decoded afresh: what is kept stays as it was. */
+  read(page: ShownDisplayPage): DisplayPage {
+    return ('decode' in page && this.decoded.get(page)) || displayPageContent(page);
+  }
+
+  /** Drops the kept pages `pages` no longer holds at their index: a new layout replaced them. */
+  retain(pages: readonly ShownDisplayPage[]): void {
+    for (const page of this.decoded.keys()) if (pages[page.pageIndex] !== page) this.decoded.delete(page);
+  }
 }

@@ -7,7 +7,7 @@ if (ownsDom) GlobalRegistrator.register();
 import {
   type CompactDisplayPage,
   type DisplayPage,
-  nearDisplayPages,
+  NearDisplayPages,
 } from '@betteroffice/docx/layout/render';
 import { DocxDisplayListViewer } from '../DocxViewer';
 import { textLayerText } from '../textLayer';
@@ -55,6 +55,25 @@ async function alive(decoded: WeakRef<object>[][]): Promise<number[]> {
   return decoded.flatMap((refs, index) => (refs.some((ref) => ref.deref() !== undefined) ? [index] : []));
 }
 
+/** The window follows a scroll, its mirrors settle and their idle swaps run: each step's
+ * timers start when the step before is flushed. */
+async function settle() {
+  for (let step = 0; step < 3; step++) await act(() => new Promise((resolve) => setTimeout(resolve, 400)));
+}
+
+/** Scrolls the pages' column `top` px up the window, as the page window measures it. */
+function scrollTo(container: HTMLElement, top: number) {
+  const column = container.querySelector<HTMLElement>('.canvas-pages__column')!;
+  column.getBoundingClientRect = () => ({ top: -top, bottom: 0, left: 0, right: 0, width: 0, height: 0, x: 0, y: -top, toJSON() {} });
+  window.dispatchEvent(new Event('scroll'));
+}
+
+/** The pages whose positioned mirror is built. */
+function positioned(container: HTMLElement): number[] {
+  const layers = [...container.querySelectorAll<HTMLElement>('.canvas-page-mirror--selectable')];
+  return layers.flatMap((layer, index) => (layer.querySelector('.layout-page-mirror-text') ? [] : [index]));
+}
+
 test('a viewer keeps far pages compact: each is decoded for its screen-reader copy and dropped, the pages near the viewport stay decoded', async () => {
   const { decoded, pages } = compactPages(40);
   const { container } = render(<DocxDisplayListViewer displayList={{ pages }} />);
@@ -84,15 +103,64 @@ test('copying across far pages reads each from its compact page', async () => {
 
 test('pages decoded near the viewport stay decoded while among the last 16 used', async () => {
   const { decoded, pages } = compactPages(30);
-  const near = nearDisplayPages(16);
-  for (const page of pages) near(page);
+  const near = new NearDisplayPages(16);
+  for (const page of pages) near.use(page);
   // One used lately is the same page again; one used before the last 16 is decoded afresh.
-  near(pages[29]!);
+  near.use(pages[29]!);
   expect(decoded[29]).toHaveLength(1);
-  near(pages[0]!);
+  near.use(pages[0]!);
   expect(decoded[0]).toHaveLength(2);
 
   expect((await alive(decoded)).length).toBeLessThanOrEqual(16 + 2);
-  near(pages[29]!);
+  near.use(pages[29]!);
   expect(decoded[29]).toHaveLength(1);
+});
+
+test('a new layout releases the pages kept decoded for the one it replaced', async () => {
+  const before = compactPages(40);
+  const { rerender } = render(<DocxDisplayListViewer displayList={{ pages: before.pages }} />);
+  await settle();
+  const after = compactPages(40);
+  rerender(<DocxDisplayListViewer displayList={{ pages: after.pages }} />);
+  await settle();
+  expect(await alive(before.decoded)).toEqual([]);
+});
+
+test('the pages kept decoded stay within 16 after a scroll and a zoom change', async () => {
+  const { decoded, pages } = compactPages(60);
+  const { container, rerender } = render(<DocxDisplayListViewer displayList={{ pages }} />);
+  await settle();
+  scrollTo(container, 3000);
+  await settle();
+  const scrolled = positioned(container);
+  expect(scrolled[0]).toBeGreaterThan(16);
+  // Zoomed out, more pages are near the viewport than the cache keeps.
+  rerender(<DocxDisplayListViewer displayList={{ pages }} zoom={0.5} />);
+  await settle();
+  expect(positioned(container).length).toBeGreaterThan(16);
+
+  const kept = await alive(decoded);
+  expect(kept.length).toBeLessThanOrEqual(16 + 2);
+});
+
+test('a page leaving the window takes its plain mirror from the pages kept decoded', async () => {
+  const { decoded, pages } = compactPages(40);
+  const { container } = render(<DocxDisplayListViewer displayList={{ pages }} />);
+  await settle();
+  expect(positioned(container)).toContain(0);
+  const first = decoded[0]!.length;
+  scrollTo(container, 2000);
+  await settle();
+  expect(positioned(container)).not.toContain(0);
+  expect(decoded[0]).toHaveLength(first);
+});
+
+test('the page next to enter the window as it moves down is decoded ahead and kept', async () => {
+  const { decoded, pages } = compactPages(40);
+  const { container } = render(<DocxDisplayListViewer displayList={{ pages }} />);
+  await settle();
+  scrollTo(container, 2000);
+  await settle();
+  const next = positioned(container).at(-1)! + 1;
+  expect(await alive(decoded)).toContain(next);
 });

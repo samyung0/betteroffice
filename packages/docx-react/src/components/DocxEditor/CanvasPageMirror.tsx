@@ -16,7 +16,7 @@
  * restyling every page's positioned mirror.
  *
  * A viewer's compact page (Q864 A) is decoded to build either form, through
- * `near` for the positioned one, and its mirror keeps no reference to it.
+ * the `near` cache, and its mirror keeps no reference to it.
  *
  * Focus never lands here: the hidden input remains the editing surface.
  *
@@ -44,7 +44,7 @@ import {
   displayPageContent,
   patchMirrorPage,
   syncMirrorPositions,
-  type DisplayPage,
+  type NearDisplayPages,
   type ShownDisplayPage,
 } from '@betteroffice/docx/layout/render';
 import type { TFunction } from '@betteroffice/docx-i18n';
@@ -52,7 +52,7 @@ import { useTranslation } from '../../i18n';
 
 export function CanvasPageMirror({
   page,
-  near = displayPageContent,
+  near,
   revision,
   zoom = 1,
   defer = false,
@@ -60,8 +60,8 @@ export function CanvasPageMirror({
   selectable = false,
 }: {
   page: ShownDisplayPage;
-  /** Decodes a compact page for the positioned mirror (a cache near the viewport). */
-  near?: (page: ShownDisplayPage) => DisplayPage;
+  /** Compact pages kept decoded near the viewport. */
+  near?: NearDisplayPages;
   /** `displayPageRevision(page)`: a position shift keeps the page object. */
   revision: number;
   zoom?: number;
@@ -134,7 +134,9 @@ export function CanvasPageMirror({
         header: t('a11y.headerLabel'),
         footer: t('a11y.footerLabel'),
       };
-      const content = full ? near(page) : displayPageContent(page);
+      // The plain form of a page leaving the window reads it from the cache
+      // without keeping it longer.
+      const content = !near ? displayPageContent(page) : full ? near.use(page) : near.read(page);
       // A compact page's positions never shift: its mirror keeps none of it.
       const keepPositions = content === page;
       const mirror = (full ? buildMirrorPage : buildMirrorTextPage)(content, {
