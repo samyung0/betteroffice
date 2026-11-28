@@ -135,6 +135,12 @@ export interface BuildMirrorPageOptions {
    * screen readers read whole words. {@link buildMirrorTextPage} always joins.
    */
   clusters?: boolean;
+  /**
+   * False for a page whose positions never shift in place (a viewer's compact
+   * page, Q864 A): the mirror then keeps no reference to the page's
+   * primitives, so a page decoded to build it can go.
+   */
+  keepPositions?: boolean;
 }
 
 /**
@@ -166,7 +172,7 @@ export function buildMirrorPage(
 ): HTMLElement {
   const positions: BuildBinding[] = [];
   const pageEl = buildPage(page, options, !options.clusters, false, positions);
-  registerPositions(pageEl, positions);
+  if (options.keepPositions !== false) registerPositions(pageEl, positions);
   return pageEl;
 }
 
@@ -258,10 +264,12 @@ export function buildMirrorTextPage(
   pageEl.style.setProperty('contain', 'strict');
   flattenMirrorChildren(pageEl);
   pageEl.normalize();
-  registerPositions(
-    pageEl,
-    positions.filter((binding) => pageEl.contains(binding.el))
-  );
+  if (options.keepPositions !== false) {
+    registerPositions(
+      pageEl,
+      positions.filter((binding) => pageEl.contains(binding.el))
+    );
+  }
   return pageEl;
 }
 

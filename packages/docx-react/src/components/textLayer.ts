@@ -9,8 +9,9 @@
 import { type RefObject, useEffect } from 'react';
 import {
   buildMirrorPage,
+  displayPageContent,
   MIRROR_TEXT_PAGE_CLASS,
-  type DisplayPage,
+  type ShownDisplayPage,
 } from '@betteroffice/docx/layout/render';
 
 const PAGE = '.layout-page-mirror';
@@ -50,12 +51,12 @@ interface Piece {
  * gaps in their doc positions, which hidden text and content-control edges
  * leave too. A page away from the viewport holds only its plain-text mirror,
  * so its runs are read from a detached positioned mirror at the same text
- * offsets.
+ * offsets, built from the page (a compact one decoded for it).
  */
 export function textLayerText(
   range: Range,
   root: HTMLElement,
-  pages: readonly DisplayPage[],
+  pages: readonly ShownDisplayPage[],
   /** The story copied: the one the selection began in (its anchor). */
   story: TextStory = storyOf(range.startContainer)
 ): string {
@@ -85,7 +86,10 @@ export function textLayerText(
     }
     const page = pages.find((page) => String(page.pageIndex) === pageEl.dataset.pageIndex);
     if (!page) throw new Error(`No display page ${pageEl.dataset.pageIndex} for the text layer`);
-    const full = buildMirrorPage(page, { document: pageEl.ownerDocument, clusters: true });
+    const full = buildMirrorPage(displayPageContent(page), {
+      document: pageEl.ownerDocument,
+      clusters: true,
+    });
     const fullRange = whole
       ? null
       : rangeAtOffsets(
@@ -510,7 +514,7 @@ export function selectStory(host: HTMLElement): void {
  */
 export function useTextLayer(
   hostRef: RefObject<HTMLElement | null>,
-  pages: readonly DisplayPage[]
+  pages: readonly ShownDisplayPage[]
 ): void {
   useEffect(() => {
     const host = hostRef.current;

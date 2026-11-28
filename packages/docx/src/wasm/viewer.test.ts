@@ -187,15 +187,17 @@ describe('DOCX viewer wasm', () => {
     };
     try {
       let sizes: DocxPageSize[] = [];
-      const viewer = await openDocumentViewer(pagedPackage(12), {
+      const pages: DisplayPage[] = [];
+      await openDocumentViewer(pagedPackage(12), {
         progressive: {
           firstPages(all, width) {
             sizes = [...all];
             expect(width).toBe(Math.max(...all.map((size) => size.width)));
             return 2;
           },
-          onPages({ pages }) {
-            steps.push(`pages ${pages[0]!.pageIndex}-${pages.at(-1)!.pageIndex + 1}`);
+          onPages(batch) {
+            steps.push(`pages ${batch.pages[0]!.pageIndex}-${batch.pages.at(-1)!.pageIndex + 1}`);
+            pages.push(...batch.pages);
           },
         },
       });
@@ -207,8 +209,6 @@ describe('DOCX viewer wasm', () => {
         'build 10-12',
         'pages 10-12',
       ]);
-      const { pages } = viewer.displayList();
-      viewer.dispose();
       expect(sizes).toEqual(pages.map(({ width, height }) => ({ width, height })));
     } finally {
       DocxViewDocument.prototype.displayPagesJson = build;
@@ -259,7 +259,8 @@ describe('DOCX viewer wasm', () => {
       ]);
       expect(width).toBe(whole[0]!.width);
       expect(received).toEqual(whole);
-      expect(viewer.displayList().pages).toEqual(whole);
+      // Q864 A: the pages went to `onPages`; the viewer keeps none.
+      expect(() => viewer.displayList()).toThrow('keeps no display list');
     } finally {
       DocxViewDocument.prototype.layoutFirst = layoutFirst;
       DocxViewDocument.prototype.layout = layout;
@@ -280,34 +281,59 @@ describe('DOCX viewer wasm', () => {
       return layout.call(this, request);
     };
     try {
-      const viewer = await openDocumentViewer(pagedPackage(40), {
+      let received = 0;
+      await openDocumentViewer(pagedPackage(40), {
         progressive: {
           firstPages: () => 2,
           onPages({ pages }) {
             steps.push(`pages ${pages[0]!.pageIndex}-${pages.at(-1)!.pageIndex + 1}`);
+            received += pages.length;
           },
           whole: true,
         },
       });
       expect(steps.slice(0, 3)).toEqual(['layout', 'pages 0-2', 'pages 2-10']);
-      expect(viewer.displayList().pages).toHaveLength(40);
+      expect(received).toBe(40);
     } finally {
       DocxViewDocument.prototype.layoutFirst = layoutFirst;
       DocxViewDocument.prototype.layout = layout;
     }
   });
 
-  test('shows the saved page count on the first pages, then sends them again with the real one', async () => {
-    const sent: { counts: string[]; index: number }[] = [];
-    const viewer = await openDocumentViewer(countedPackage(40), {
+  // Q864 A: the pages go to the page, so the viewer keeps no copy of them.
+  test('a progressive open keeps none of the pages it hands over', async () => {
+    const sent: WeakRef<DisplayPage>[] = [];
+    const viewer = await openDocumentViewer(pagedPackage(40), {
       progressive: {
-        firstPages: () => 3,
+        firstPages: () => 2,
         onPages({ pages }) {
-          for (const page of pages) sent.push({ counts: pageCounts(page), index: page.pageIndex });
+          for (const page of pages) sent.push(new WeakRef(page));
         },
       },
     });
-    const pages = viewer.displayList().pages;
+    // A WeakRef holds its page until the turn that made it ends; a late
+    // collection may spare two.
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    Bun.gc(true);
+    expect(sent).toHaveLength(40);
+    expect(sent.filter((page) => page.deref() !== undefined).length).toBeLessThanOrEqual(2);
+    viewer.dispose();
+  });
+
+  test('shows the saved page count on the first pages, then sends them again with the real one', async () => {
+    const sent: { counts: string[]; index: number }[] = [];
+    const pages: DisplayPage[] = [];
+    await openDocumentViewer(countedPackage(40), {
+      progressive: {
+        firstPages: () => 3,
+        onPages(batch) {
+          for (const page of batch.pages) {
+            sent.push({ counts: pageCounts(page), index: page.pageIndex });
+            pages[page.pageIndex] = page;
+          }
+        },
+      },
+    });
     expect(pages).toHaveLength(40);
     expect(pages.map(pageCounts)).toEqual(pages.map(() => ['40']));
     expect(sent.slice(0, 6)).toEqual([

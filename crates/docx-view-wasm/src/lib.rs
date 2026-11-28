@@ -507,6 +507,37 @@ mod tests {
         }
     }
 
+    /// A page built alone is the page a build of every page writes: the viewer
+    /// builds a page a later page's text renamed again on its own (Q864 A).
+    #[test]
+    fn a_page_built_alone_is_the_whole_builds() {
+        let fixtures: [(&str, Vec<u8>); 4] = [
+            (
+                "wordprocessingml-comprehensive",
+                include_bytes!("../../../poc/fixtures/wordprocessingml-comprehensive.docx")
+                    .to_vec(),
+            ),
+            (
+                "long-handbook",
+                include_bytes!("../../../poc/fixtures/long-handbook.docx").to_vec(),
+            ),
+            (
+                "exchange-plan",
+                include_bytes!("../../../poc/fixtures/exchange-plan.docx").to_vec(),
+            ),
+            ("notes-and-floats", notes_and_floats_docx()),
+        ];
+        for (name, bytes) in fixtures {
+            let mut document = DocxViewDocument::open(&bytes).unwrap();
+            let request = document.layout_request_json();
+            let alone = paged_display_list(&mut document, &request, 1);
+            let pages = document.layout(&request).unwrap();
+            let whole = document.display_pages_json(0, pages).unwrap();
+            assert!(pages > 1, "{name}");
+            assert!(alone == whole, "{name}");
+        }
+    }
+
     /// `document`'s request measuring every font it requires with `font`, as
     /// the host registers the faces it requires.
     fn measured_request(document: &DocxViewDocument, font: u32) -> String {

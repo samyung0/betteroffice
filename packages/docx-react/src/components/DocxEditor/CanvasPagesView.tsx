@@ -12,15 +12,15 @@ import {
 import { findVerticalScrollParentOrRoot } from '@betteroffice/docx/utils/findVerticalScrollParent';
 import {
   displayPageRevision,
+  NearDisplayPages,
   presentDisplayPageBackBuffer,
   rasterizeDisplayPageToBackBuffer,
   GlyphCache,
   loadGlyphOutlineProvider,
-  type DisplayList,
-  type DisplayPage,
   type GlyphOutlineProvider,
   type ImageResolver,
   type RetainedFrame,
+  type ShownDisplayPage,
 } from '@betteroffice/docx/layout/render';
 import type { UseCanvasRendererResult } from './hooks/useDisplayList';
 import { CanvasPageMirror } from './CanvasPageMirror';
@@ -129,6 +129,14 @@ const PAGE_WINDOW_HYSTERESIS = 1;
 // mirror instead of being rebuilt twice (the plain text exposes the same
 // accessible content; only geometry waits for the scroll to settle).
 const MIRROR_WINDOW_SETTLE_MS = 300;
+// A viewer's compact pages (Q864 A) decoded for painting and the positioned
+// mirror stay decoded while they are among the last this many used.
+const NEAR_DECODED_PAGES = 16;
+
+/** A compact page's positions never shift. */
+function revisionOf(page: ShownDisplayPage): number {
+  return 'decode' in page ? 0 : displayPageRevision(page);
+}
 
 export interface TextDragWatch {
   /** A mouse or pen press that started in the host is still down. */
@@ -197,6 +205,7 @@ function nextPageWindow(
  */
 const CanvasPageSurface = memo(function CanvasPageSurface({
   page,
+  near,
   revision,
   pageKey,
   zoom,
@@ -207,7 +216,9 @@ const CanvasPageSurface = memo(function CanvasPageSurface({
   flush,
   registerCanvas,
 }: {
-  page: DisplayPage;
+  page: ShownDisplayPage;
+  /** Decodes a compact page near the viewport. */
+  near: NearDisplayPages;
   /** `displayPageRevision(page)`: the mirror and overlay hold its positions. */
   revision: number;
   pageKey: string;
@@ -234,6 +245,7 @@ const CanvasPageSurface = memo(function CanvasPageSurface({
       />
       <CanvasPageMirror
         page={page}
+        near={near}
         revision={revision}
         zoom={zoom}
         defer={deferChrome}
@@ -242,7 +254,7 @@ const CanvasPageSurface = memo(function CanvasPageSurface({
       />
       {interactive ? (
         <CanvasInteractiveOverlay
-          page={page}
+          page={near.use(page)}
           revision={revision}
           zoom={zoom}
           defer={deferChrome}
@@ -270,7 +282,8 @@ export function CanvasPagesView({
   onVisiblePages,
   morePages = false,
 }: {
-  displayList: DisplayList;
+  /** A viewer's pages may be compact (Q864 A): decoded when painted or read. */
+  displayList: { pages: readonly ShownDisplayPage[] };
   /** More pages are still to come after `displayList`'s: windowed from the first paint. */
   morePages?: boolean;
   /** Binary retained-frame metadata used to scope page replay. */
@@ -318,6 +331,9 @@ export function CanvasPagesView({
   }, []);
   const transferredCanvasesRef = useRef(new WeakSet<HTMLCanvasElement>());
   const [replayState] = useState(() => new CanvasReplayState());
+  const [near] = useState(() => new NearDisplayPages(NEAR_DECODED_PAGES));
+  // A new layout's pages replace the ones kept decoded.
+  useEffect(() => near.retain(displayList.pages), [displayList, near]);
   const offscreenSignatureRef = useRef('');
   const replayGenerationRef = useRef(0);
   const [offscreenFailed, setOffscreenFailed] = useState(false);
@@ -551,6 +567,30 @@ export function CanvasPagesView({
 
   const windowStart = effectiveWindow?.start ?? -1;
   const windowEnd = effectiveWindow?.end ?? -1;
+  // The compact page next to enter the window, in the direction it moved (down
+  // from the first), decodes at idle: the scroll frame mounting it finds it kept.
+  const warmedWindowRef = useRef({ start: -1, end: -1 });
+  useEffect(() => {
+    const moved = warmedWindowRef.current;
+    warmedWindowRef.current = { start: windowStart, end: windowEnd };
+    if (windowStart < 0) return;
+    const next =
+      windowEnd > moved.end
+        ? displayList.pages[windowEnd + 1]
+        : windowStart < moved.start
+          ? displayList.pages[windowStart - 1]
+          : undefined;
+    if (!next || !('decode' in next)) return;
+    const warm = (): void => {
+      near.use(next);
+    };
+    if (typeof requestIdleCallback === 'function') {
+      const id = requestIdleCallback(warm);
+      return () => cancelIdleCallback(id);
+    }
+    const id = setTimeout(warm, 150);
+    return () => clearTimeout(id);
+  }, [displayList, near, windowStart, windowEnd]);
   useEffect(() => {
     // The window measurement lands pre-paint (layout effect) and re-runs this
     // effect; rastering before it exists would process every page.
@@ -641,9 +681,10 @@ export function CanvasPagesView({
         canvas,
         retainedPage?.pageId,
         environment,
-        retainedPage ? undefined : { drawn: page, revision: displayPageRevision(page) }
+        retainedPage ? undefined : { drawn: page, revision: revisionOf(page) }
       );
       if (!presentation) continue;
+      const content = near.use(page);
       // Raster off-DOM first. The connected canvas keeps its previous pixels
       // until every damaged page has finished all async image/glyph work.
       const buffer = document.createElement('canvas');
@@ -652,17 +693,17 @@ export function CanvasPagesView({
         // Sliced faces this page draws are readied first (the frame waits
         // for them up to a guard, then paints and repaints later): their
         // glyph runs paint outlines only, their markers the registered face.
-        ready: (prepareSlicedPaint ? prepareSlicedPaint(page) : Promise.resolve(null))
+        ready: (prepareSlicedPaint ? prepareSlicedPaint(content) : Promise.resolve(null))
           .then((sliced) => {
             if (sliced && sliced.changed.size > 0) glyphCache?.invalidateFonts(sliced.changed);
-            return rasterizeDisplayPageToBackBuffer(buffer, page, {
+            return rasterizeDisplayPageToBackBuffer(buffer, content, {
               resolveImage,
               glyphCache,
               ...(sliced && { outlineOnlyFontIds: sliced.outlineOnlyFontIds, fontFamilies: sliced.fontFamilies }),
             }, dpr, zoom);
           }),
         present() {
-          presentDisplayPageBackBuffer(canvas, buffer, page, zoom);
+          presentDisplayPageBackBuffer(canvas, buffer, content, zoom);
           replayState.didPresent(presentation);
         },
       });
@@ -744,7 +785,8 @@ export function CanvasPagesView({
             <CanvasPageSurface
               key={surfaceKey}
               page={page}
-              revision={displayPageRevision(page)}
+              near={near}
+              revision={revisionOf(page)}
               pageKey={pageKey}
               zoom={zoom}
               interactive={interactive}

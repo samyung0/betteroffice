@@ -33,6 +33,13 @@ export {
 export { loadGlyphOutlineProvider } from './glyphOutlineWasm';
 
 export {
+  displayPageContent,
+  NearDisplayPages,
+  type CompactDisplayPage,
+  type ShownDisplayPage,
+} from './compactPage';
+
+export {
   buildMirrorPage,
   buildMirrorTextPage,
   MIRROR_CLASS_NAMES,

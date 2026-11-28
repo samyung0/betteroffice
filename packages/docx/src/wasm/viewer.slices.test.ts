@@ -4,7 +4,7 @@ import { resolve } from 'node:path';
 import { zstdDecompressSync } from 'node:zlib';
 import * as fonts from '@betteroffice/fonts';
 import type { BundledFontLoader, BundledFontProvider } from '../layout/measure/fontRegistry';
-import type { DisplayList } from '../layout/render';
+import type { DisplayList, DisplayPage } from '../layout/render';
 import { configureDefaultFonts, initWasm, openDocumentViewer } from '../viewer';
 import { preloadOpcWasm, rezipContainer } from './opc';
 import * as viewerModule from './viewer';
@@ -322,11 +322,11 @@ for (const name of ['exchange-plan.docx', 'long-handbook.docx', 'japanese.docx']
 }
 
 /**
- * Two MS Gothic Japanese lists with Calibri markers, a page apart: page 1's
- * numbers Latin (`1.`), page 2's CJK (`鰯1`), so only page 2's marker names
- * the sliced face after Calibri.
+ * Two MS Gothic Japanese lists with Calibri markers, an item a page: the
+ * first `count - 1` pages' numbers Latin (`1.`), the last page's CJK (`鰯1`),
+ * so only the last page's marker names the sliced face after Calibri.
  */
-function twoListPackage(): Uint8Array {
+function listPackage(count: number): Uint8Array {
   const marker = '<w:rPr><w:rFonts w:ascii="Calibri" w:hAnsi="Calibri" w:eastAsia="Calibri"/></w:rPr>';
   const list = (id: number, text: string) => `<w:abstractNum w:abstractNumId="${id}"><w:lvl w:ilvl="0"><w:start w:val="1"/><w:numFmt w:val="decimal"/><w:lvlText w:val="${text}"/><w:lvlJc w:val="left"/><w:pPr><w:ind w:left="840" w:hanging="840"/></w:pPr>${marker}</w:lvl></w:abstractNum>`;
   const item = (id: number) => `<w:p><w:pPr><w:numPr><w:ilvl w:val="0"/><w:numId w:val="${id}"/></w:numPr></w:pPr><w:r><w:t>本文</w:t></w:r></w:p>`;
@@ -336,7 +336,7 @@ function twoListPackage(): Uint8Array {
     'word/_rels/document.xml.rels': `<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="${R}/styles" Target="styles.xml"/><Relationship Id="rId3" Type="${R}/numbering" Target="numbering.xml"/></Relationships>`,
     'word/styles.xml': `<w:styles ${W}><w:docDefaults><w:rPrDefault><w:rPr><w:rFonts w:ascii="MS Gothic" w:hAnsi="MS Gothic" w:eastAsia="MS Gothic"/><w:lang w:eastAsia="ja-JP"/></w:rPr></w:rPrDefault></w:docDefaults></w:styles>`,
     'word/numbering.xml': `<w:numbering ${W}>${list(0, '%1.')}${list(1, '鰯%1')}<w:num w:numId="1"><w:abstractNumId w:val="0"/></w:num><w:num w:numId="2"><w:abstractNumId w:val="1"/></w:num></w:numbering>`,
-    'word/document.xml': `<w:document ${W}><w:body>${item(1)}<w:p><w:r><w:br w:type="page"/></w:r></w:p>${item(2)}<w:sectPr><w:pgSz w:w="12240" w:h="15840"/><w:pgMar w:top="1440" w:bottom="1440" w:left="1440" w:right="1440"/></w:sectPr></w:body></w:document>`,
+    'word/document.xml': `<w:document ${W}><w:body>${[...Array.from({ length: count - 1 }, () => item(1)), item(2)].join('<w:p><w:r><w:br w:type="page"/></w:r></w:p>')}<w:sectPr><w:pgSz w:w="12240" w:h="15840"/><w:pgMar w:top="1440" w:bottom="1440" w:left="1440" w:right="1440"/></w:sectPr></w:body></w:document>`,
   }).map(([path, xml]) => [path, new TextEncoder().encode(xml)])));
 }
 
@@ -351,35 +351,52 @@ function samePages(pages: unknown): string {
   });
 }
 
-test('pages handed over as they are built end as a whole open\'s, a later page\'s marker renaming an earlier one\'s family', async () => {
-  const bytes = twoListPackage();
+test('pages handed over as they are built end as a whole open\'s, a later page\'s marker renaming the earlier ones\' family', async () => {
+  const bytes = listPackage(12);
   recordingFonts(true);
   const whole = await openDocumentViewer(bytes);
   recordingFonts(true);
-  const arrived: number[] = [];
+  const steps: string[] = [];
   const received: unknown[] = [];
+  const sent: WeakRef<DisplayPage>[] = [];
   const outlines = new Map<string, number>();
-  const handle = await openDocumentViewer(bytes, {
-    progressive: {
-      firstPages: () => 1,
-      onPages({ pages, slicedFaces }) {
-        for (const page of pages) {
-          arrived.push(page.pageIndex);
-          received[page.pageIndex] = structuredClone(page);
-        }
-        for (const face of slicedFaces) outlines.set(face.family, face.bytes.byteLength);
+  const build = DocxViewDocument.prototype.displayPagesJson;
+  DocxViewDocument.prototype.displayPagesJson = function (start, end) {
+    steps.push(`build ${start}-${end}`);
+    return build.call(this, start, end);
+  };
+  let handle: Awaited<ReturnType<typeof openDocumentViewer>>;
+  try {
+    handle = await openDocumentViewer(bytes, {
+      progressive: {
+        firstPages: () => 1,
+        onPages({ pages, slicedFaces }) {
+          steps.push(`pages ${pages[0]!.pageIndex}-${pages.at(-1)!.pageIndex + 1}`);
+          for (const page of pages) {
+            received[page.pageIndex] = structuredClone(page);
+            sent.push(new WeakRef(page));
+          }
+          for (const face of slicedFaces) outlines.set(face.family, face.bytes.byteLength);
+        },
       },
-    },
-  });
-  expect(whole.displayList().pages).toHaveLength(2);
-  // Page 1 again once page 2's marker named the face after Calibri.
-  expect(arrived).toEqual([0, 1, 0]);
+    });
+  } finally {
+    DocxViewDocument.prototype.displayPagesJson = build;
+  }
+  expect(whole.displayList().pages).toHaveLength(12);
+  // Pages 1-9 again once page 12's marker, in their batch, named the face
+  // after Calibri, each run built and sent before the next (Q864 A).
+  expect(steps.slice(steps.indexOf('pages 9-12') + 1)).toEqual(['build 0-8', 'pages 0-8', 'build 8-9', 'pages 8-9']);
   expect(samePages(received)).toBe(samePages(whole.displayList().pages));
-  expect(samePages(handle.displayList().pages)).toBe(samePages(whole.displayList().pages));
+  // The viewer keeps none of the pages it handed over; a late collection may spare two.
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  Bun.gc(true);
+  expect(sent).toHaveLength(21);
+  expect(sent.filter((page) => page.deref() !== undefined).length).toBeLessThanOrEqual(2);
   const faces = handle.slicedFaces();
   expect(faces.map((face) => new Uint8Array(face.bytes))).toEqual(whole.slicedFaces().map((face) => new Uint8Array(face.bytes)));
   expect([...outlines.values()]).toEqual(faces.map((face) => face.bytes.byteLength));
-});
+}, 60_000);
 
 /** MS Gothic Japanese, one paragraph a page: `texts[i]` on page i + 1. */
 function pagesPackage(texts: string[]): Uint8Array {
@@ -456,7 +473,6 @@ test('a body cut after its first pages hands them over before the rest is laid o
     });
     expect(steps.slice(0, 3)).toEqual(['pages 0-2', 'layout', 'pages 2-10']);
     expect(samePages(received)).toBe(samePages(whole.displayList().pages));
-    expect(samePages(handle.displayList().pages)).toBe(samePages(whole.displayList().pages));
     expect(handle.slicedFaces().map((face) => new Uint8Array(face.bytes))).toEqual(
       whole.slicedFaces().map((face) => new Uint8Array(face.bytes))
     );
