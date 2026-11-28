@@ -6,6 +6,7 @@ import {
 import {
   createCanvasImageResolver,
   type DisplayList,
+  type ShownDisplayPage,
 } from '@betteroffice/docx/layout/render';
 import { CanvasPagesView } from './DocxEditor/CanvasPagesView';
 import {
@@ -26,7 +27,8 @@ export interface DocxViewerProps {
 }
 
 export interface DocxDisplayListViewerProps {
-  displayList: DisplayList;
+  /** A host may keep pages compact (Q864 A): each is decoded when painted or read. */
+  displayList: { pages: readonly ShownDisplayPage[] };
   /** 'fit' fits the widest page to the viewer's width, at most 100%. */
   zoom?: DocxZoom;
   /** A two-finger pinch zooms the pages; the level goes to `onZoomChange`. */

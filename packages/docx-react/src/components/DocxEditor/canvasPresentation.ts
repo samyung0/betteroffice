@@ -1,5 +1,3 @@
-import type { DisplayList } from '@betteroffice/docx/layout/render';
-
 // Cached per page object. Safe because frame deltas replace changed pages with
 // new objects; in-place owned patches only move positions and cannot add or
 // remove image content.
@@ -13,7 +11,7 @@ function visit(value: unknown): boolean {
   return Object.values(record).some(visit);
 }
 
-export function displayListNeedsHostImages(displayList: DisplayList): boolean {
+export function displayListNeedsHostImages(displayList: { pages: readonly object[] }): boolean {
   for (const page of displayList.pages) {
     let needs = pageNeedsHostImages.get(page);
     if (needs === undefined) {

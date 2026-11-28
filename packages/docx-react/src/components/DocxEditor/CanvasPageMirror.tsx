@@ -15,6 +15,9 @@
  * so screen readers reach the whole document without every scroll frame
  * restyling every page's positioned mirror.
  *
+ * A viewer's compact page (Q864 A) is decoded to build either form, through
+ * `near` for the positioned one, and its mirror keeps no reference to it.
+ *
  * Focus never lands here: the hidden input remains the editing surface.
  *
  * The positioned mirror joins a line's touching runs, so screen readers read
@@ -38,22 +41,27 @@ import { useEffect, useRef } from 'react';
 import {
   buildMirrorPage,
   buildMirrorTextPage,
+  displayPageContent,
   patchMirrorPage,
   syncMirrorPositions,
   type DisplayPage,
+  type ShownDisplayPage,
 } from '@betteroffice/docx/layout/render';
 import type { TFunction } from '@betteroffice/docx-i18n';
 import { useTranslation } from '../../i18n';
 
 export function CanvasPageMirror({
   page,
+  near = displayPageContent,
   revision,
   zoom = 1,
   defer = false,
   full = true,
   selectable = false,
 }: {
-  page: DisplayPage;
+  page: ShownDisplayPage;
+  /** Decodes a compact page for the positioned mirror (a cache near the viewport). */
+  near?: (page: ShownDisplayPage) => DisplayPage;
   /** `displayPageRevision(page)`: a position shift keeps the page object. */
   revision: number;
   zoom?: number;
@@ -68,7 +76,7 @@ export function CanvasPageMirror({
   const readingRef = useRef<HTMLDivElement>(null);
   // Position-shift deltas mutate primitives in place — identity alone is stale.
   const builtForRef = useRef<{
-    page: DisplayPage;
+    page: ShownDisplayPage;
     revision: number;
     t: TFunction;
     full: boolean;
@@ -126,7 +134,14 @@ export function CanvasPageMirror({
         header: t('a11y.headerLabel'),
         footer: t('a11y.footerLabel'),
       };
-      const mirror = (full ? buildMirrorPage : buildMirrorTextPage)(page, { labels, clusters: selectable });
+      const content = full ? near(page) : displayPageContent(page);
+      // A compact page's positions never shift: its mirror keeps none of it.
+      const keepPositions = content === page;
+      const mirror = (full ? buildMirrorPage : buildMirrorTextPage)(content, {
+        labels,
+        clusters: selectable,
+        keepPositions,
+      });
       // An aria-hidden layer's links leave the Tab order (one per glyph
       // cluster), so focus reaches only the screen-reader layer's (Q765 A).
       // Set before patching, so unchanged links compare equal.
@@ -136,7 +151,7 @@ export function CanvasPageMirror({
       mount(host, mirror);
       if (reading) {
         if (full) {
-          mount(reading, buildMirrorPage(page, { labels }));
+          mount(reading, buildMirrorPage(content, { labels, keepPositions }));
           host.setAttribute('aria-hidden', 'true');
         } else {
           reading.replaceChildren();
@@ -161,7 +176,7 @@ export function CanvasPageMirror({
       clearTimeout(id);
       releaseHold?.();
     };
-  }, [page, revision, t, defer, full, selectable]);
+  }, [page, near, revision, t, defer, full, selectable]);
 
   // The mirror content is built in page-local px; when the canvas is enlarged
   // for zoom (CSS size = page * zoom), CSS-scale the mirror by the same factor
