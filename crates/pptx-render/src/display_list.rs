@@ -325,6 +325,9 @@ pub enum Primitive {
         shadow: Option<Shadow>,
         #[serde(default, skip_serializing_if = "Transform::is_identity")]
         transform: Transform,
+        /// The picture's own click link.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        link: Option<String>,
     },
     TextBox {
         /// `a:rPr/a:effectLst`: the shadow the box's glyphs are drawn with.
@@ -664,6 +667,7 @@ mod tests {
             stroke: None,
             shadow: None,
             transform: Transform::default(),
+            link: None,
         };
         let before = r#"{"kind":"image","objectId":90,"shapeId":"slide:0:256:shape:9","name":"Media fixture","x":1280.0,"y":720.0,"w":0.5,"h":0.25,"assetId":"ppt/media/betteroffice-mark.png"}"#;
         assert_eq!(serde_json::to_string(&image).unwrap(), before);

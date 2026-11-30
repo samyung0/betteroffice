@@ -1652,6 +1652,7 @@ mod tests {
                     stroke: Some(stroke),
                     shadow: None,
                     transform: SlideTransform::default(),
+                    link: None,
                 }
             } else {
                 Primitive::Shape {
@@ -2358,6 +2359,7 @@ mod tests {
                 scale_y: 1.0,
             }),
             transform: SlideTransform::default(),
+            link: None,
         });
         let rendered = render_slide(
             &list,
@@ -2416,6 +2418,7 @@ mod tests {
                 stroke: None,
                 shadow: None,
                 transform: SlideTransform::default(),
+                link: None,
             });
             let picture = render_slide(
                 &list,
@@ -2459,6 +2462,7 @@ mod tests {
             stroke: None,
             shadow: Some(shadow),
             transform: SlideTransform::default(),
+            link: None,
         }
     }
 
@@ -2729,6 +2733,7 @@ mod tests {
                     flip_v,
                     ..Default::default()
                 },
+                link: None,
             });
             let rendered = render_slide(
                 &list,
@@ -2802,6 +2807,7 @@ mod tests {
                         flip_h,
                         ..Default::default()
                     },
+                    link: None,
                 };
                 let mut list = empty_list(400.0, 200.0);
                 list.primitives.push(if parent_clip {
@@ -2896,6 +2902,7 @@ mod tests {
             stroke: None,
             shadow: None,
             transform: SlideTransform::default(),
+            link: None,
         });
         list
     }
@@ -3147,6 +3154,7 @@ mod tests {
                 stroke: None,
                 shadow: None,
                 transform: SlideTransform::default(),
+                link: None,
             });
             let rendered = render_slide(
                 &list,
@@ -3193,6 +3201,7 @@ mod tests {
                 stroke: None,
                 shadow: None,
                 transform: SlideTransform::default(),
+                link: None,
             });
             let rendered = render_slide(
                 &list,

@@ -250,6 +250,7 @@ fn compile(slide: ComposedSlide) -> Result<SurfaceDisplayList, String> {
                     stroke: stroke.map(Into::into),
                     shadow: None,
                     transform,
+                    link: None,
                 });
             }
             ComposedShape::TablePlaceholder { base } => {

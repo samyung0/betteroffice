@@ -71,7 +71,7 @@ fn a_deck_exports_the_peers_text_after_the_undo() {
     // The fix changes no seed (`shared/docx-pptx-storage.test.ts`'s golden).
     assert_eq!(
         sha256_hex(&seed_state),
-        "c303da4210a4c239a58a9171c42074b4ac7d8d15418131292c51a6eab5781db3"
+        "66d1f5d0251f4a0113eb1a77d4a199dc44d488e2d88d6f43475ca3307c80dacb"
     );
     let sha = sha256_hex(DECK);
     let room = room_of(&seed_state);

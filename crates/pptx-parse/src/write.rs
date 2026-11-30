@@ -33,6 +33,8 @@ const SLIDE_CONTENT_TYPE: &str =
     "application/vnd.openxmlformats-officedocument.presentationml.slide+xml";
 const IMAGE_RELATIONSHIP_TYPE: &str =
     "http://schemas.openxmlformats.org/officeDocument/2006/relationships/image";
+const HYPERLINK_RELATIONSHIP_TYPE: &str =
+    "http://schemas.openxmlformats.org/officeDocument/2006/relationships/hyperlink";
 const MIN_SLIDE_ID: u32 = 256;
 const MAX_SLIDE_ID: u32 = 2_147_483_647;
 
@@ -208,6 +210,8 @@ pub struct ShapeAdd {
 pub struct PictureAdd {
     pub media_bytes: Vec<u8>,
     pub content_type: String,
+    /// Written as `cNvPr/a:hlinkClick` over an external hyperlink relationship.
+    pub link: Option<String>,
 }
 
 /// Writes the package with `deck` applied. Slides marked [`SlideWrite::Keep`]
@@ -4569,6 +4573,7 @@ fn add_relationship(
     relationships_path: &str,
     relationship_type: &str,
     target: &str,
+    external: bool,
     budget: &mut ParseBudget<'_>,
 ) -> Result<String, PptxError> {
     let mut root = match sink.current(relationships_path) {
@@ -4585,12 +4590,14 @@ fn add_relationship(
     }
     let id = format!("rId{number}");
     let prefix = root.name.rsplit_once(':').map_or("", |(prefix, _)| prefix);
-    root.children.push(XmlNode::Element(
-        XmlElement::new(qualified(prefix, "Relationship"))
-            .with_attribute("Id", id.clone())
-            .with_attribute("Type", relationship_type)
-            .with_attribute("Target", target),
-    ));
+    let mut relationship = XmlElement::new(qualified(prefix, "Relationship"))
+        .with_attribute("Id", id.clone())
+        .with_attribute("Type", relationship_type)
+        .with_attribute("Target", target);
+    if external {
+        relationship.set_attribute("TargetMode", "External");
+    }
+    root.children.push(XmlNode::Element(relationship));
     sink.store(relationships_path, serialize_xml(&root));
     Ok(id)
 }
@@ -4621,16 +4628,39 @@ fn picture_shape_element(
         &relationships_path,
         IMAGE_RELATIONSHIP_TYPE,
         &target,
+        false,
         budget,
     )?;
+    let mut common = XmlElement::new(prefixes.presentation("cNvPr"));
+    if let Some(link) = &picture.link {
+        if !crate::is_picture_link(link) {
+            return Err(write_error(
+                slide_part_path,
+                format!(
+                    "a picture link must be an http(s) address of at most {} bytes",
+                    crate::MAX_PICTURE_LINK_BYTES
+                ),
+            ));
+        }
+        let link_id = add_relationship(
+            sink,
+            &relationships_path,
+            HYPERLINK_RELATIONSHIP_TYPE,
+            link,
+            true,
+            budget,
+        )?;
+        common = common.with_child(
+            XmlElement::new(prefixes.drawing("hlinkClick"))
+                .with_attribute(prefixes.relationship("id"), link_id),
+        );
+    }
 
     let shape_id = alloc_shape_id(next_shape_id, slide_part_path)?;
+    common.set_attribute("id", shape_id.to_string());
+    common.set_attribute("name", add.name.clone());
     let non_visual = XmlElement::new(prefixes.presentation("nvPicPr"))
-        .with_child(
-            XmlElement::new(prefixes.presentation("cNvPr"))
-                .with_attribute("id", shape_id.to_string())
-                .with_attribute("name", add.name.clone()),
-        )
+        .with_child(common)
         .with_child(
             XmlElement::new(prefixes.presentation("cNvPicPr")).with_child(
                 XmlElement::new(prefixes.drawing("picLocks")).with_attribute("noChangeAspect", "1"),

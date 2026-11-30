@@ -210,6 +210,9 @@ pub struct ShapeSnapshot {
     pub pending_media: Option<PendingMedia>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub blip_effects: Vec<BlipEffect>,
+    /// A picture's click link (`cNvPr/a:hlinkClick`), an http(s) address.
+    #[serde(default)]
+    pub link: Option<String>,
     /// `a:bodyPr@anchor` an edit set (`t`, `ctr`, `b`); `None` keeps the file's.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub text_anchor: Option<String>,
@@ -379,6 +382,8 @@ pub struct PictureDraft {
     pub rect: ShapeRect,
     pub content_type: String,
     pub media_bytes: Vec<u8>,
+    /// The picture's click link, an http(s) address.
+    pub link: Option<String>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]

@@ -603,6 +603,7 @@ fn picture_aspect_locks_come_from_the_file_and_inserted_pictures_are_locked() {
                 },
                 content_type: "image/png".to_owned(),
                 media_bytes: vec![0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A],
+                link: None,
             },
         )
         .unwrap();

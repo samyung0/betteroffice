@@ -346,6 +346,7 @@ fn golden_image() {
             }),
             shadow: None,
             transform: Transform::default(),
+            link: None,
         }]),
     );
 }
@@ -380,6 +381,7 @@ fn golden_picture_shadow() {
                 scale_y: 1.0,
             }),
             transform: Transform::default(),
+            link: None,
         }]),
     );
 }
@@ -423,6 +425,7 @@ fn golden_picture_fill() {
             stroke: None,
             shadow: None,
             transform: Transform::default(),
+            link: None,
         }]),
     );
 }

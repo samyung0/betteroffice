@@ -952,6 +952,7 @@ impl SlideRenderer {
                 stroke: None,
                 shadow: None,
                 transform: Transform::default(),
+                link: None,
             });
         }
         if shape_filter.is_none() {
@@ -2233,6 +2234,7 @@ impl<'a> LayoutBuilder<'a> {
                             .unwrap_or_default(),
                         outline,
                         shadow,
+                        shape.link.as_deref(),
                     );
                 }
                 ShapeKind::GraphicFrame => {
@@ -2441,6 +2443,7 @@ impl<'a> LayoutBuilder<'a> {
                                 transform.flip_v,
                             )
                         }),
+                    value.link.as_deref(),
                 );
             }
             ShapeNode::GraphicFrame(value) => {
@@ -2507,6 +2510,7 @@ impl<'a> LayoutBuilder<'a> {
         mut mask: PictureMask,
         mut outline: Option<Stroke>,
         shadow: Option<Shadow>,
+        link: Option<&str>,
     ) {
         let separate_outline = mask.outline_path.is_some();
         let metafile = !mask.empty
@@ -2547,6 +2551,7 @@ impl<'a> LayoutBuilder<'a> {
                 },
                 shadow,
                 transform,
+                link: link.map(str::to_owned),
             });
         }
         if (metafile || separate_outline)
@@ -2851,6 +2856,7 @@ impl<'a> LayoutBuilder<'a> {
                 stroke: None,
                 shadow,
                 transform: Transform::default(),
+                link: None,
             };
         }
         Primitive::Shape {
@@ -2949,6 +2955,7 @@ impl<'a> LayoutBuilder<'a> {
                         transform.flip_v,
                     )
                 }),
+                None,
             );
             return Ok(());
         }
@@ -7383,6 +7390,7 @@ fn picture_filled(
                 stroke,
                 shadow,
                 transform,
+                link: None,
             }
         }
         other => other,
@@ -7861,6 +7869,7 @@ mod tests {
             outline: None,
             shape_effects: None,
             style: None,
+            link: None,
         };
         let rect = PxRect {
             x: 0.0,
@@ -8134,6 +8143,55 @@ mod tests {
                 right: 0.5,
                 ..ImageCrop::default()
             },
+        );
+    }
+
+    #[test]
+    fn linked_pictures_carry_their_link_into_the_display_list() {
+        let fixture = include_bytes!("../tests/fixtures/picture-crop-mask.pptx");
+        let mut package = pptx_parse::parse_pptx(fixture).unwrap();
+        let picture = package.slides[0]
+            .shapes
+            .iter_mut()
+            .find_map(|node| match node {
+                ShapeNode::Picture(picture) if picture.base.id == 90 => Some(picture),
+                _ => None,
+            })
+            .unwrap();
+        picture.link = Some("https://capy.example/film/slide".to_owned());
+        let mut inherited = picture.clone();
+        inherited.base.id = 4_090;
+        inherited.base.placeholder = None;
+        inherited.link = Some("https://capy.example/film/layout".to_owned());
+        let layout = package.slides[0].layout_part_path.clone().unwrap();
+        package
+            .layouts
+            .iter_mut()
+            .find(|candidate| candidate.part_path == layout)
+            .unwrap()
+            .shapes
+            .push(ShapeNode::Picture(inherited));
+        let session = DeckSession::from_package_with_source(package, fixture, 290).unwrap();
+        let rendered = renderer()
+            .layout_slide(session.package(), &session.snapshot().unwrap(), 0)
+            .unwrap();
+        let link = |id: u32| {
+            rendered
+                .display_list
+                .primitives
+                .iter()
+                .find_map(|primitive| match primitive {
+                    Primitive::Image {
+                        object_id, link, ..
+                    } if *object_id == id => Some(link.clone()),
+                    _ => None,
+                })
+                .unwrap()
+        };
+        assert_eq!(link(90).as_deref(), Some("https://capy.example/film/slide"));
+        assert_eq!(
+            link(4_090).as_deref(),
+            Some("https://capy.example/film/layout")
         );
     }
 
@@ -12038,6 +12096,7 @@ mod tests {
             graphic: None,
             text_stories: Vec::new(),
             children: Vec::new(),
+            link: None,
         };
         let make_shapes = |count: u32| {
             let baseline: Vec<_> = (0..count)
@@ -12906,6 +12965,7 @@ mod tests {
             style: None,
             fill: None,
             outline: None,
+            link: None,
         };
         package.masters[0].shapes.push(ShapeNode::Picture(picture));
         (package, snapshot)
@@ -13369,6 +13429,7 @@ mod tests {
             graphic: None,
             text_stories: Vec::new(),
             children: Vec::new(),
+            link: None,
         };
         let layout_shape = ShapeNode::Shape(pptx_parse::Shape {
             equation: false,
