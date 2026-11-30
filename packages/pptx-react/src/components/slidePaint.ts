@@ -13,6 +13,7 @@ export interface PresentationSource {
  * first so a slow picture never shows a half-painted slide, and only the
  * latest request lands. The canvas may live in another window (the notes
  * pop-up): the buffer is this document's, whose fonts the slides use.
+ * Returns the frame on the canvas.
  */
 export function useSlidePaint(
   canvasRef: RefObject<HTMLCanvasElement | null>,
@@ -34,6 +35,7 @@ export function useSlidePaint(
 ) {
   const errorRef = useRef(onError);
   errorRef.current = onError;
+  const paintedRef = useRef<SlideDisplayList | null>(null);
   const { width, height } = box;
   useEffect(() => {
     const canvas = canvasRef.current;
@@ -50,6 +52,7 @@ export function useSlidePaint(
       if (cancelled) return;
       sizeCanvasForSlide(canvas, frame, dpr, scale);
       canvas.getContext('2d')?.drawImage(buffer, 0, 0);
+      paintedRef.current = frame;
     };
     void paint().catch((error: unknown) => {
       if (!cancelled) errorRef.current(error);
@@ -58,4 +61,5 @@ export function useSlidePaint(
       cancelled = true;
     };
   }, [canvasRef, handle, index, resolveImage, dpr, width, height]);
+  return paintedRef;
 }

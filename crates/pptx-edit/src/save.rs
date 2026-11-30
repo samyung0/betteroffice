@@ -765,6 +765,7 @@ fn picture_shape_add(shape: &ShapeSnapshot) -> EditResult<ShapeAdd> {
         picture: Some(PictureAdd {
             media_bytes,
             content_type: pending.content_type.clone(),
+            link: shape.link.clone(),
         }),
         placeholder: None,
     })

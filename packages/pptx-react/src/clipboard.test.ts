@@ -23,7 +23,7 @@ function shape(id: string, textStories: StorySnapshot[], extra: Partial<ShapeSna
   return {
     id, sourceId: 0, kind: 'shape', name: id, x: 0, y: 0, width: 1, height: 1, rotationDeg: 0,
     flipH: false, flipV: false, geometry: 'rect', adjustValues: {}, placeholder: null, fill: null,
-    resolvedFillColor: null, outline: null, resolvedOutlineColor: null, mediaPartPath: null,
+    resolvedFillColor: null, outline: null, resolvedOutlineColor: null, mediaPartPath: null, link: null,
     graphic: null, textStories, children: [], ...extra,
   };
 }

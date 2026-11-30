@@ -286,6 +286,7 @@ function shape(id: string, x: number, y: number, width: number, height: number):
     outline: null,
     resolvedOutlineColor: null,
     mediaPartPath: null,
+    link: null,
     graphic: null,
     textStories: [],
     children: [],

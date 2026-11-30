@@ -540,6 +540,21 @@ pub struct Picture {
     pub shape_effects: Option<ShapeEffects>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub style: Option<Box<ShapeStyle>>,
+    /// `cNvPr/a:hlinkClick`: the http(s) address a click on the picture opens.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub link: Option<String>,
+}
+
+/// The longest picture link read or written, in bytes.
+pub const MAX_PICTURE_LINK_BYTES: usize = 2048;
+
+/// Whether `address` can be a picture's link: http or https, at most
+/// [`MAX_PICTURE_LINK_BYTES`].
+pub fn is_picture_link(address: &str) -> bool {
+    address.len() <= MAX_PICTURE_LINK_BYTES
+        && address.split_once(':').is_some_and(|(scheme, _)| {
+            scheme.eq_ignore_ascii_case("http") || scheme.eq_ignore_ascii_case("https")
+        })
 }
 
 fn rect_geometry() -> String {

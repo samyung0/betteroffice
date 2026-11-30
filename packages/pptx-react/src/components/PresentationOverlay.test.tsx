@@ -229,3 +229,94 @@ it('presents a deck through the viewer handle', async () => {
     handle.dispose();
   }
 });
+
+for (const accepted of [true, false]) {
+  it(`${accepted ? 'hands a click on a linked picture the host plays to it' : 'advances on a linked picture the host refuses'}`, async () => {
+    const film = 'https://capy.example/film/1';
+    const picture = { kind: 'image' as const, name: 'Film', objectId: 2, x: 80, y: 45, w: 160, h: 90, link: film };
+    const linked: SlideDisplayList = { ...frame(''), primitives: [picture] };
+    const draws: HTMLCanvasElement[] = [];
+    const context = spyOn(HTMLCanvasElement.prototype, 'getContext').mockImplementation(
+      function (this: HTMLCanvasElement) {
+        const canvas = this;
+        return new Proxy(
+          {},
+          {
+            get: (_target, key) => (key === 'drawImage' ? () => draws.push(canvas) : () => {}),
+          }
+        ) as CanvasRenderingContext2D;
+      } as unknown as typeof HTMLCanvasElement.prototype.getContext
+    );
+    const clicks: unknown[] = [];
+    const asked: unknown[] = [];
+    try {
+      const view = render(
+        <PresentationOverlay
+          handle={{ layoutSlide: (index) => (index === 0 ? linked : frame('')) }}
+          slideCount={2}
+          startIndex={0}
+          resolveImage={() => null}
+          onExit={() => {}}
+          onError={() => {}}
+          onLinkedPicture={(event) => clicks.push(event)}
+          linkedPictureAction={(candidate) => {
+            asked.push(candidate);
+            return accepted ? 'Play' : null;
+          }}
+        />
+      );
+      const canvas = view.container.querySelector('canvas')!;
+      canvas.getBoundingClientRect = () => new DOMRect(100, 50, 640, 360);
+      await waitFor(() => expect(draws).toContain(canvas));
+      const dialog = view.getByRole('dialog');
+      fireEvent.pointerMove(dialog, { clientX: 420, clientY: 230 });
+      expect(dialog.style.cursor).toBe(accepted ? 'pointer' : 'default');
+      expect(asked[0]).toEqual(picture);
+      fireEvent.click(dialog, { clientX: 420, clientY: 230 });
+      if (accepted) {
+        expect(clicks).toEqual([{ url: film, rect: { x: 260, y: 140, width: 320, height: 180 } }]);
+        expect(view.getByText('1 / 2')).toBeTruthy();
+        fireEvent.pointerMove(dialog, { clientX: 110, clientY: 60 });
+        expect(dialog.style.cursor).toBe('default');
+        fireEvent.click(dialog, { clientX: 110, clientY: 60 });
+      } else {
+        expect(clicks).toEqual([]);
+      }
+      expect(view.getByText('2 / 2')).toBeTruthy();
+    } finally {
+      context.mockRestore();
+    }
+  });
+}
+
+it("follows the host's full screen and never requests its own", () => {
+  const requestFullscreen = spyOn(HTMLElement.prototype, 'requestFullscreen').mockImplementation(
+    () => Promise.resolve()
+  );
+  let requests = 0;
+  let exits = 0;
+  const props = {
+    handle: { layoutSlide: () => ({ ...frame(''), primitives: [] }) },
+    slideCount: 2,
+    startIndex: 0,
+    resolveImage: () => null,
+    onExit: () => {
+      exits++;
+    },
+    onError: () => {},
+  };
+  const fullscreen = (active: boolean) => ({ active, request: () => requests++ });
+  try {
+    const view = render(<PresentationOverlay {...props} fullscreen={fullscreen(false)} />);
+    fireEvent.click(view.getByRole('button', { name: 'Full screen' }));
+    expect(requests).toBe(1);
+    view.rerender(<PresentationOverlay {...props} fullscreen={fullscreen(true)} />);
+    expect(view.queryByRole('button', { name: 'Full screen' })).toBeNull();
+    expect(exits).toBe(0);
+    view.rerender(<PresentationOverlay {...props} fullscreen={fullscreen(false)} />);
+    expect(exits).toBe(1);
+    expect(requestFullscreen).not.toHaveBeenCalled();
+  } finally {
+    requestFullscreen.mockRestore();
+  }
+});

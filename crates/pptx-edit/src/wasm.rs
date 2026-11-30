@@ -255,6 +255,8 @@ struct AddPictureArgs {
     content_type: String,
     /// The image bytes, base64-encoded: JSON has no binary payload of its own.
     media_base64: String,
+    #[serde(default)]
+    link: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -855,6 +857,7 @@ impl PptxDocument {
             rect: args.rect,
             content_type: args.content_type,
             media_bytes,
+            link: args.link,
         };
         json(
             self.session

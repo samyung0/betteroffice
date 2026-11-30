@@ -3,6 +3,13 @@ import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import type { CSSProperties, KeyboardEvent as ReactKeyboardEvent } from 'react';
 import { createPortal } from 'react-dom';
 import { useTranslation } from '../i18n';
+import {
+  type LinkedPictureAction,
+  type LinkedPictureEvent,
+  linkedPictureAt,
+  linkedPictureEvent,
+} from '../linkedPictures';
+import { slidePoint } from '../interactions';
 import { type NotesWindow, type NotesWindowState, isWindow } from '../notesWindow';
 import {
   notesSize as validNotesSize,
@@ -26,7 +33,8 @@ const noSubscription = () => () => {};
  * Both windows drive one slide. Leaving full screen (Esc) ends the show,
  * except when this window leaves it to open the notes window; without full
  * screen (refused, or no permission handed over) the show runs windowed with
- * a Full screen button.
+ * a Full screen button. With `fullscreen` the host enters and leaves full
+ * screen and the show follows its `active`.
  */
 export function PresentationOverlay({
   handle,
@@ -39,6 +47,9 @@ export function PresentationOverlay({
   onNotesSizeChange,
   onExit,
   onError,
+  onLinkedPicture,
+  linkedPictureAction,
+  fullscreen: hostFullscreen,
 }: {
   handle: PresentationSource;
   slideCount: number;
@@ -53,6 +64,12 @@ export function PresentationOverlay({
   /** The show ended at this slide (0-based). */
   onExit: (index: number) => void;
   onError: (error: unknown) => void;
+  /** A click on a linked picture the host plays; it does not advance the slide. */
+  onLinkedPicture?: (event: LinkedPictureEvent) => void;
+  /** Labels a linked picture the host plays, null for an ordinary one; without it, every http(s) link plays. */
+  linkedPictureAction?: LinkedPictureAction;
+  /** Full screen the host owns: the show never requests or leaves it itself. */
+  fullscreen?: { active: boolean; request: () => void };
 }) {
   const { t } = useTranslation();
   const containerRef = useRef<HTMLDivElement>(null);
@@ -61,10 +78,14 @@ export function PresentationOverlay({
   const [requestedIndex, setIndex] = useState(startIndex);
   const index = Math.max(0, Math.min(requestedIndex, slideCount - 1));
   const [viewport, setViewport] = useState({ width: 0, height: 0 });
-  const [fullscreen, setFullscreen] = useState(false);
+  const [ownFullscreen, setFullscreen] = useState(false);
+  const fullscreen = hostFullscreen ? hostFullscreen.active : ownFullscreen;
+  const hostOwned = useRef(Boolean(hostFullscreen)).current;
   const [timer, setTimer] = useState(() => startTimer(Date.now()));
   const [notesSize, setNotesSize] = useState(() => validNotesSize(defaultNotesSize));
   const [menuOpen, setMenuOpen] = useState(false);
+  const [overLink, setOverLink] = useState(false);
+  useEffect(() => setOverLink(false), [index]);
   const notes: NotesWindowState = useSyncExternalStore(
     notesWindow?.subscribe ?? noSubscription,
     notesWindow?.get ?? noWindow
@@ -74,11 +95,27 @@ export function PresentationOverlay({
   const keepShowRef = useRef(false);
   const latest = useRef({ index, onExit, onError, notesWindow });
   latest.current = { index, onExit, onError, notesWindow };
+  const leftFullscreen = () => {
+    if (keepShowRef.current) keepShowRef.current = false;
+    else exit();
+  };
   const exit = () => latest.current.onExit(latest.current.index);
   const step = (delta: number) =>
     setIndex(Math.max(0, Math.min(index + delta, slideCount - 1)));
 
+  const raiseDialog = () => {
+    const dialog = dialogRef.current;
+    if (!dialog?.open) return;
+    dialog.close();
+    dialog.showModal();
+    dialog.focus();
+  };
+
   const enterFullscreen = () => {
+    if (hostFullscreen) {
+      hostFullscreen.request();
+      return;
+    }
     const dialog = dialogRef.current;
     const container = containerRef.current;
     if (!dialog || !container) return;
@@ -91,9 +128,7 @@ export function PresentationOverlay({
           return;
         }
         // Back on top of the full-screen element.
-        dialog.close();
-        dialog.showModal();
-        dialog.focus();
+        raiseDialog();
       })
       .catch(() => undefined);
   };
@@ -113,19 +148,20 @@ export function PresentationOverlay({
       const inFullscreen = document.fullscreenElement === container;
       setFullscreen(inFullscreen);
       if (inFullscreen || document.fullscreenElement) return;
-      if (keepShowRef.current) keepShowRef.current = false;
-      else exit();
+      leftFullscreen();
     };
     const onResize = () =>
       setViewport({ width: window.innerWidth, height: window.innerHeight });
     onResize();
     window.addEventListener('resize', onResize);
-    document.addEventListener('fullscreenchange', onFullscreenChange);
-    enterFullscreen();
+    if (!hostOwned) {
+      document.addEventListener('fullscreenchange', onFullscreenChange);
+      enterFullscreen();
+    }
     return () => {
       window.removeEventListener('resize', onResize);
       document.removeEventListener('fullscreenchange', onFullscreenChange);
-      if (document.fullscreenElement === container) {
+      if (!hostOwned && document.fullscreenElement === container) {
         void document.exitFullscreen().catch(() => undefined);
       }
       dialog.close();
@@ -135,7 +171,16 @@ export function PresentationOverlay({
     };
   }, []);
 
-  useSlidePaint(canvasRef, {
+  const hostActive = hostFullscreen?.active ?? false;
+  const wasActive = useRef(hostActive);
+  useEffect(() => {
+    if (!hostOwned || wasActive.current === hostActive) return;
+    wasActive.current = hostActive;
+    if (hostActive) raiseDialog();
+    else leftFullscreen();
+  }, [hostActive]);
+
+  const paintedRef = useSlidePaint(canvasRef, {
     handle,
     index,
     resolveImage,
@@ -200,13 +245,25 @@ export function PresentationOverlay({
 
   const openNotes = () => {
     setMenuOpen(false);
-    if (document.fullscreenElement) {
+    if (hostOwned) {
+      if (hostActive) keepShowRef.current = true;
+    } else if (document.fullscreenElement) {
       keepShowRef.current = true;
       void document.exitFullscreen().catch(() => {
         keepShowRef.current = false;
       });
     }
     notesWindow?.open();
+  };
+
+  const linkedPictureAtEvent = (clientX: number, clientY: number) => {
+    const frame = paintedRef.current;
+    const canvas = canvasRef.current;
+    if (!onLinkedPicture || !frame || !canvas) return null;
+    const rect = canvas.getBoundingClientRect();
+    const point = slidePoint(rect, frame, clientX, clientY);
+    const linked = point ? linkedPictureAt(frame, point, linkedPictureAction) : null;
+    return linked ? linkedPictureEvent(linked.picture, frame, rect) : null;
   };
 
   const timerAction = (action: 'pause' | 'resume' | 'reset') => {
@@ -228,14 +285,32 @@ export function PresentationOverlay({
         ref={dialogRef}
         aria-label={t('presentation.label')}
         tabIndex={-1}
-        style={styles.presentationOverlay}
+        style={{
+          ...styles.presentationOverlay,
+          cursor: onLinkedPicture && !overLink ? 'default' : 'pointer',
+        }}
+        onPointerMove={
+          onLinkedPicture
+            ? (event) =>
+                setOverLink(
+                  event.target === dialogRef.current &&
+                    Boolean(linkedPictureAtEvent(event.clientX, event.clientY))
+                )
+            : undefined
+        }
         onCancel={(event) => {
           event.preventDefault();
           exit();
         }}
         onClick={(event) => {
-          if (menuOpen) setMenuOpen(false);
-          else if (event.target === dialogRef.current) step(1);
+          if (menuOpen) {
+            setMenuOpen(false);
+            return;
+          }
+          if (event.target !== dialogRef.current) return;
+          const picture = linkedPictureAtEvent(event.clientX, event.clientY);
+          if (picture) onLinkedPicture?.(picture);
+          else step(1);
         }}
         onKeyDown={onKey}
       >

@@ -228,6 +228,8 @@ export interface ShapeSnapshot {
   /** Image data added to this session, retained across saves. */
   pendingMedia?: { contentType: string } | null;
   blipEffects?: BlipEffect[];
+  /** A picture's click link (`cNvPr/a:hlinkClick`), an http(s) address. */
+  link: string | null;
   /** `a:bodyPr@anchor` an edit set; absent keeps the file's. */
   textAnchor?: TextAnchorValue;
   graphic: unknown | null;
@@ -357,6 +359,8 @@ export interface PictureDraft {
   contentType: string;
   /** The image bytes, base64-encoded. */
   mediaBase64: string;
+  /** The picture's click link, an http(s) address of at most 2048 bytes. */
+  link?: string;
 }
 
 export interface ShapeStroke {
@@ -559,6 +563,8 @@ export interface ImagePrimitive extends PrimitiveBase {
   geometryFallback?: boolean;
   stroke?: Stroke;
   shadow?: Shadow;
+  /** The picture's own click link. */
+  link?: string;
 }
 
 export interface CaretStop {

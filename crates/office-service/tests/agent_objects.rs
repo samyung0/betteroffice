@@ -560,6 +560,7 @@ fn an_added_picture_takes_nothing_from_a_file_picture() {
                 },
                 content_type: "image/png".into(),
                 media_bytes: png(30, 20, 200),
+                link: None,
             },
         )
         .unwrap();

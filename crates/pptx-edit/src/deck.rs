@@ -34,7 +34,7 @@ use crate::{
 /// The only deck schema this engine reads. Parsed package data (layouts,
 /// masters, themes, relationships, media) is never stored in the document; it is
 /// derived from the fingerprinted source package.
-const SCHEMA_VERSION: f64 = 6.0;
+const SCHEMA_VERSION: f64 = 7.0;
 const MAX_GEOMETRY: i64 = 1_000_000_000_000_000;
 const MAX_SHAPE_DEPTH: usize = 128;
 const EMU_PER_POINT: f64 = 12_700.0;
@@ -167,6 +167,7 @@ fn seed_shape(
             if let Some(media) = &picture.media_part_path {
                 shape_map.insert(txn, "mediaPartPath", media.as_str());
             }
+            shape_map.insert(txn, LINK, link_value(picture.link.as_deref()));
         }
         ShapeNode::GraphicFrame(frame) => {
             shape_map.insert(txn, "kind", "graphicFrame");
@@ -736,6 +737,15 @@ impl DeckSession {
                 draft.content_type
             )));
         }
+        if let Some(link) = &draft.link {
+            crate::model::validate_xml_text(link)?;
+            if !pptx_parse::is_picture_link(link) {
+                return Err(EditError::InvalidState(format!(
+                    "a picture link must be an http(s) address of at most {} bytes",
+                    pptx_parse::MAX_PICTURE_LINK_BYTES
+                )));
+            }
+        }
         let shape_id = self.next_id("shape");
         let mut txn = self.transact_for(context);
         let slide = slide_ref(&txn, slide_id)?;
@@ -765,6 +775,7 @@ impl DeckSession {
             "pendingMediaContentType",
             draft.content_type.as_str(),
         );
+        shape.insert(&mut txn, LINK, link_value(draft.link.as_deref()));
         shape.insert(&mut txn, "textStories", string_array(&[]));
         shape.insert(&mut txn, "children", string_array(&[]));
         order.push_back(&mut txn, shape_id.as_str());
@@ -1116,6 +1127,49 @@ impl DeckSession {
 }
 
 const TEXT_ANCHOR: &str = "textAnchor";
+/// A picture's click link; null when it has none.
+const LINK: &str = "link";
+
+fn link_value(link: Option<&str>) -> Any {
+    link.map_or(Any::Null, Any::from)
+}
+
+/// A picture's link, refused unless it is an http(s) address and a source
+/// picture's is the file's own.
+fn shape_link<T: ReadTxn>(
+    shape: &MapRef,
+    txn: &T,
+    shape_id: &str,
+    kind: ShapeKind,
+    package: &PptxPackage,
+) -> EditResult<Option<String>> {
+    let link = match shape.get(txn, LINK) {
+        None | Some(Out::Any(Any::Null)) => None,
+        Some(Out::Any(Any::String(link))) => Some(link.to_string()),
+        Some(_) => {
+            return Err(EditError::InvalidState(format!(
+                "invalid link on {shape_id}"
+            )));
+        }
+    };
+    if let Some(link) = &link {
+        if kind != ShapeKind::Picture || !pptx_parse::is_picture_link(link) {
+            return Err(EditError::InvalidState(format!(
+                "invalid link on {shape_id}"
+            )));
+        }
+        crate::model::validate_xml_text(link)
+            .map_err(|error| EditError::InvalidState(error.to_string()))?;
+    }
+    if let Some(ShapeNode::Picture(source)) = source_node(package, shape_id)
+        && source.link != link
+    {
+        return Err(EditError::InvalidState(format!(
+            "the link of source picture {shape_id} changed"
+        )));
+    }
+    Ok(link)
+}
 
 fn validate_text_anchor(anchor: &str) -> EditResult<()> {
     if matches!(anchor, "t" | "ctr" | "b") {
@@ -1439,6 +1493,7 @@ pub(crate) fn snapshot_shape<T: ReadTxn>(
             _ => None,
         },
         blip_effects: optional_json(&shape, txn, "blipEffectsJson")?.unwrap_or_default(),
+        link: shape_link(&shape, txn, shape_id, kind, package)?,
         text_anchor: match map_string(&shape, txn, TEXT_ANCHOR) {
             Some(anchor) => {
                 validate_text_anchor(&anchor)
@@ -1531,6 +1586,7 @@ fn baseline_shape(
     let mut outline = None;
     let mut media_part_path = None;
     let mut blip_effects = Vec::new();
+    let mut link = None;
     let mut graphic = None;
     match shape {
         ShapeNode::Shape(shape) => {
@@ -1556,6 +1612,7 @@ fn baseline_shape(
                 blip_effects = baseline_json(&picture.effects)?;
             }
             media_part_path = picture.media_part_path.clone();
+            link = picture.link.clone();
         }
         ShapeNode::GraphicFrame(frame) => {
             kind = ShapeKind::GraphicFrame;
@@ -1621,6 +1678,7 @@ fn baseline_shape(
         media_part_path,
         pending_media: None,
         blip_effects,
+        link,
         text_anchor: None,
         graphic,
         text_stories,

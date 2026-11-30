@@ -9,7 +9,7 @@ use crate::PptxError;
 use crate::custom_geometry::parse_custom_geometry;
 use crate::fmath;
 use crate::model::*;
-use crate::relationships::Relationship;
+use crate::relationships::{Relationship, TargetMode};
 use crate::theme::system_color_value;
 use crate::xml::{ParseBudget, XmlElement, XmlNode, alternate_content_branch};
 
@@ -901,7 +901,23 @@ fn parse_picture(
         outline: properties.and_then(parse_outline),
         shape_effects: properties.and_then(parse_effects),
         style: parse_shape_style(element.child("style"), properties).map(Box::new),
+        link: picture_link(element.child("nvPicPr"), relationships),
     })
+}
+
+/// The external http(s) address `cNvPr/a:hlinkClick` points at.
+fn picture_link(non_visual: Option<&XmlElement>, relationships: &[Relationship]) -> Option<String> {
+    let click = non_visual?.child("cNvPr")?.child("hlinkClick")?;
+    let id = click
+        .attribute("r:id")
+        .or_else(|| click.attribute_local("id"))?;
+    relationships
+        .iter()
+        .find(|relationship| relationship.id == id)
+        .filter(|relationship| relationship.target_mode == TargetMode::External)
+        .map(|relationship| relationship.target.as_str())
+        .filter(|target| is_picture_link(target))
+        .map(str::to_owned)
 }
 
 /// The `a:ext` uri Office writes a blip's SVG relationship under.
@@ -1052,6 +1068,7 @@ fn parse_graphic_frame(
                     outline: None,
                     shape_effects: None,
                     style: None,
+                    link: None,
                 })
             })
             .map(Box::new);
@@ -3539,6 +3556,75 @@ mod tests {
                 "{fill}",
             );
         }
+    }
+
+    #[test]
+    fn reads_only_external_http_picture_links() {
+        let long = format!("https://example.com/{}", "a".repeat(MAX_PICTURE_LINK_BYTES));
+        let external = |id: &str, target: &str| Relationship {
+            id: id.to_owned(),
+            relationship_type:
+                "http://schemas.openxmlformats.org/officeDocument/2006/relationships/hyperlink"
+                    .to_owned(),
+            target: target.to_owned(),
+            target_mode: TargetMode::External,
+            resolved_target: None,
+        };
+        let relationships = [
+            external("rId1", "https://capy.example/film/1"),
+            external("rId2", "HTTP://capy.example/film/2"),
+            external("rId3", "ppaction://hlinkshowjump?jump=nextslide"),
+            external("rId4", "file:///C:/film.mp4"),
+            external("rId5", "mailto:someone@example.com"),
+            external("rId6", &long),
+            Relationship {
+                id: "rId7".to_owned(),
+                relationship_type: "/slide".to_owned(),
+                target: "slide2.xml".to_owned(),
+                target_mode: TargetMode::Internal,
+                resolved_target: Some("ppt/slides/slide2.xml".to_owned()),
+            },
+        ];
+        let pictures: String = (1..=8)
+            .map(|index| {
+                format!(r#"<p:pic><p:nvPicPr><p:cNvPr id="{index}" name="P{index}"><a:hlinkClick r:id="rId{index}"/></p:cNvPr><p:nvPr/></p:nvPicPr><p:spPr/></p:pic>"#)
+            })
+            .chain([r#"<p:pic><p:nvPicPr><p:cNvPr id="9" name="Plain"/><p:nvPr/></p:nvPicPr><p:spPr/></p:pic>"#.to_owned()])
+            .collect();
+        let xml = format!("<p:sld><p:cSld><p:spTree>{pictures}</p:spTree></p:cSld></p:sld>");
+        let limits = ParseLimits::default();
+        let mut budget = ParseBudget::new(&limits);
+        let root = parse_xml(xml.as_bytes(), "ppt/slides/slide1.xml", &mut budget).unwrap();
+        let data = common_slide_data(
+            &root,
+            &relationships,
+            "ppt/slides/slide1.xml",
+            &mut budget,
+            ShapeElements::WithConnectors,
+        )
+        .unwrap();
+        let links: Vec<Option<&str>> = data
+            .shapes
+            .iter()
+            .map(|shape| match shape {
+                ShapeNode::Picture(picture) => picture.link.as_deref(),
+                _ => panic!("expected picture"),
+            })
+            .collect();
+        assert_eq!(
+            links,
+            [
+                Some("https://capy.example/film/1"),
+                Some("HTTP://capy.example/film/2"),
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+            ]
+        );
     }
 
     #[test]

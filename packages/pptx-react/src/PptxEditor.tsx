@@ -46,10 +46,18 @@ import {
 import type {
   CSSProperties,
   KeyboardEvent,
+  MouseEvent,
   PointerEvent,
 } from 'react';
 import { EditorToolbar } from './components/EditorToolbar';
 import { PresentationOverlay } from './components/PresentationOverlay';
+import { LinkedPictureMenu, type LinkedPictureMenuState } from './components/LinkedPictureMenu';
+import {
+  type LinkedPictureAction,
+  type LinkedPictureEvent,
+  linkedPictureAt,
+  linkedPictureEvent,
+} from './linkedPictures';
 import { type NotesWindow, ownNotesWindow } from './notesWindow';
 import type {
   FormattingAction,
@@ -171,9 +179,15 @@ export interface PptxEditorApi {
   /**
    * Inserts an image a host picked, as the toolbar's image button does, with
    * the picked file's MIME `type` (without it, the name's extension gives the
-   * type). Rejects when inserting is unavailable.
+   * type). `link` gives the picture an http(s) click link. Rejects when
+   * inserting is unavailable or the link is refused.
    */
-  insertImage: (bytes: Uint8Array, name: string, type?: string) => Promise<void>;
+  insertImage: (
+    bytes: Uint8Array,
+    name: string,
+    type?: string,
+    options?: { link?: string }
+  ) => Promise<void>;
 }
 
 export interface PptxEditorCollaborationOptions {
@@ -254,6 +268,19 @@ export interface PptxEditorProps {
    * selection, nothing peers see.
    */
   textMark?: { storyId: string; color: string; holds: (text: string) => boolean } | null;
+  /**
+   * A Ctrl- or Cmd-click on a linked picture the host plays, its context menu
+   * item, or a click on one in the show.
+   */
+  onLinkedPicture?: (event: LinkedPictureEvent) => void;
+  /**
+   * Given the topmost linked picture under the pointer, the label of its
+   * context menu item, or null for an ordinary picture. Without it, every
+   * http(s) link plays and pictures get no menu item.
+   */
+  linkedPictureAction?: LinkedPictureAction;
+  /** Full screen the host owns for the show (`PresentationOverlay`'s `fullscreen`). */
+  presentationFullscreen?: { active: boolean; request: () => void };
 }
 
 interface EditorModel {
@@ -479,6 +506,9 @@ function PptxEditorContent({
   onPresenterNotesSizeChange,
   onPresentingChange,
   textMark,
+  onLinkedPicture,
+  linkedPictureAction,
+  presentationFullscreen,
 }: Omit<PptxEditorProps, 'i18n' | 'icons'>) {
   const { t } = useTranslation();
   const decodeImageError = t('errors.decodeSlideImage');
@@ -522,9 +552,7 @@ function PptxEditorContent({
   onFirstPaintRef.current = onFirstPaint;
   const firstPaintPendingRef = useRef(false);
   const runCommandRef = useRef<(id: PptxCommandId, value?: string) => boolean>(() => false);
-  const insertImageRef = useRef<(bytes: Uint8Array, name: string, type?: string) => Promise<void>>(() =>
-    Promise.resolve()
-  );
+  const insertImageRef = useRef<PptxEditorApi['insertImage']>(() => Promise.resolve());
   const onCommandStateRef = useRef(onCommandState);
   onCommandStateRef.current = onCommandState;
   const onChangeRef = useRef(onChange);
@@ -586,6 +614,8 @@ function PptxEditorContent({
   const [zoom, setZoom] = useState<PptxZoom>(initialZoom);
   const [activeTool, setActiveTool] = useState<PptxEditorTool>('select');
   const [hoverTarget, setHoverTarget] = useState<HoverTarget | null>(null);
+  const [linkHover, setLinkHover] = useState(false);
+  const [linkMenu, setLinkMenu] = useState<LinkedPictureMenuState | null>(null);
   const [viewport, setViewport] = useState({ width: 0, height: 0 });
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
@@ -980,9 +1010,9 @@ function PptxEditorContent({
             focus: () => stageRef.current?.focus(),
             runCommand: (id, value) =>
               handleRef.current === opened && runCommandRef.current(id, value),
-            insertImage: (bytes, name, type) =>
+            insertImage: (bytes, name, type, options) =>
               handleRef.current === opened
-                ? insertImageRef.current(bytes, name, type)
+                ? insertImageRef.current(bytes, name, type, options)
                 : Promise.reject(new Error('Presentation is no longer open')),
           });
         } catch (value) {
@@ -1473,7 +1503,7 @@ function PptxEditorContent({
     }
   };
 
-  const insertPicture = async (picked: File) => {
+  const insertPicture = async (picked: File, link?: string) => {
     const handle = handleRef.current;
     if (!handle || !imageInsertAllowedRef.current) return;
     let file = picked;
@@ -1528,6 +1558,7 @@ function PptxEditorContent({
         },
         contentType,
         mediaBase64,
+        link,
       });
       const next = refreshAt(undefined, true);
       setActiveTool('select');
@@ -1548,10 +1579,10 @@ function PptxEditorContent({
   };
 
   /** Inserts a picked image, reported as pending input until it lands. */
-  const insertPictureFile = (file: File) => {
+  const insertPictureFile = (file: File, link?: string) => {
     const pending = pendingInputRef.current;
     onPendingChangeRef.current?.(true);
-    const operation = insertPicture(file);
+    const operation = insertPicture(file, link);
     pending.add(operation);
     void operation.catch(() => {}).finally(() => {
       pending.delete(operation);
@@ -1574,6 +1605,16 @@ function PptxEditorContent({
       event.clientY
     );
     if (!point) return;
+    if (onLinkedPicture && (event.ctrlKey || event.metaKey)) {
+      const linked = linkedPictureAt(current.frame, point, linkedPictureAction);
+      if (linked) {
+        event.preventDefault();
+        onLinkedPicture(
+          linkedPictureEvent(linked.picture, current.frame, event.currentTarget.getBoundingClientRect())
+        );
+        return;
+      }
+    }
     caretGoalRef.current = null;
     resizeRef.current = null;
     setResizeDelta(null);
@@ -1881,10 +1922,49 @@ function PptxEditorContent({
       event.clientY
     );
     setHoverTarget(point ? pointerTargetAtPoint(current.frame, point, scale) : null);
+    setLinkHover(
+      Boolean(
+        onLinkedPicture &&
+          (event.ctrlKey || event.metaKey) &&
+          point &&
+          linkedPictureAt(current.frame, point, linkedPictureAction)
+      )
+    );
   };
 
   const pointerLeave = () => {
     if (!pointerGestureRef.current) setHoverTarget(null);
+    setLinkHover(false);
+  };
+
+  /** A right-click on a linked picture selects it and offers the host's item. */
+  const contextMenu = (event: MouseEvent<HTMLCanvasElement>) => {
+    const current = modelRef.current;
+    if (!onLinkedPicture || !current?.frame || activeTool !== 'select') return;
+    const canvas = event.currentTarget.getBoundingClientRect();
+    const point = slidePoint(canvas, current.frame, event.clientX, event.clientY);
+    const linked = point ? linkedPictureAt(current.frame, point, linkedPictureAction) : null;
+    if (!linked) return;
+    if (event.button === 0 && event.ctrlKey) {
+      event.preventDefault();
+      return;
+    }
+    if (linked.label === null) return;
+    event.preventDefault();
+    const slide = current.snapshot.slides[current.slideIndex];
+    const shape =
+      slide && linked.picture.shapeId ? findTopLevelShape(slide, linked.picture.shapeId) : null;
+    if (slide && shape) {
+      setSelection(null);
+      setMultiSelection(null);
+      setShapeSelection({ slideId: slide.id, shapeId: shape.id });
+    }
+    setLinkMenu({
+      label: linked.label,
+      x: event.clientX,
+      y: event.clientY,
+      picture: linkedPictureEvent(linked.picture, current.frame, canvas),
+    });
   };
 
   const pointerUp = (event: PointerEvent<HTMLCanvasElement>) => {
@@ -2802,6 +2882,7 @@ function PptxEditorContent({
 
   const slideCount = model?.snapshot.slides.length ?? 0;
   const currentSlide = model?.slideIndex ?? 0;
+  useEffect(() => setLinkMenu(null), [currentSlide, presenting]);
 
   const startPresenting = (from = currentSlide) => {
     if (slideCount === 0) return;
@@ -3108,9 +3189,9 @@ function PptxEditorContent({
     'arrange.centerOnPage': editable && objectsActive && selection === null,
   };
 
-  insertImageRef.current = (bytes, name, type) =>
+  insertImageRef.current = (bytes, name, type, options) =>
     commandEnabled['insert.image']
-      ? insertPictureFile(new File([bytes.slice()], name, { type }))
+      ? insertPictureFile(new File([bytes.slice()], name, { type }), options?.link)
       : Promise.reject(new Error('Inserting an image is unavailable'));
 
   runCommandRef.current = (id, value) => {
@@ -3525,7 +3606,9 @@ function PptxEditorContent({
                     cursor:
                       activeTool !== 'select'
                         ? 'crosshair'
-                        : hoverTarget === 'text'
+                        : linkHover
+                          ? 'pointer'
+                          : hoverTarget === 'text'
                           ? 'text'
                           : hoverTarget === 'shape'
                             ? 'move'
@@ -3535,6 +3618,7 @@ function PptxEditorContent({
                   onPointerMove={pointerMove}
                   onPointerUp={pointerUp}
                   onPointerLeave={pointerLeave}
+                  onContextMenu={canvasReview.reviewing ? undefined : contextMenu}
                   onPointerCancel={cancelPointerGesture}
                   onLostPointerCapture={cancelPointerGesture}
                   aria-label={
@@ -3757,6 +3841,16 @@ function PptxEditorContent({
             goToSlide(index + 1);
           }}
           onError={reportError}
+          onLinkedPicture={onLinkedPicture}
+          linkedPictureAction={linkedPictureAction}
+          fullscreen={presentationFullscreen}
+        />
+      ) : null}
+      {linkMenu && onLinkedPicture ? (
+        <LinkedPictureMenu
+          menu={linkMenu}
+          onChoose={() => onLinkedPicture(linkMenu.picture)}
+          onClose={() => setLinkMenu(null)}
         />
       ) : null}
     </div>

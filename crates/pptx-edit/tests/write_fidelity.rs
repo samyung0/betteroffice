@@ -483,6 +483,7 @@ fn an_added_picture_mints_its_media_part_content_type_and_relationship() {
                 },
                 content_type: "image/png".to_owned(),
                 media_bytes: png_bytes.clone(),
+                link: None,
             },
         )
         .unwrap();
@@ -548,6 +549,7 @@ fn an_unsupported_or_oversized_picture_is_rejected_before_it_touches_the_deck() 
                 rect,
                 content_type: "image/avif".to_owned(),
                 media_bytes: vec![1, 2, 3, 4],
+                link: None,
             },
         )
         .unwrap_err();
@@ -562,6 +564,7 @@ fn an_unsupported_or_oversized_picture_is_rejected_before_it_touches_the_deck() 
                 rect,
                 content_type: "image/png".to_owned(),
                 media_bytes: vec![0; 8 * 1024 * 1024 + 1],
+                link: None,
             },
         )
         .unwrap_err();
@@ -1551,6 +1554,7 @@ fn a_stored_state_above_the_update_cap_opens_but_is_refused_as_one_update() {
                     },
                     content_type: "image/png".to_owned(),
                     media_bytes: vec![index; 8 * 1024 * 1024],
+                    link: None,
                 },
             )
             .unwrap();
@@ -2065,6 +2069,7 @@ fn picture_draft() -> pptx_edit::PictureDraft {
         },
         content_type: "image/png".to_owned(),
         media_bytes: vec![0x89, b'P', b'N', b'G', 13, 10, 26, 10],
+        link: None,
     }
 }
 

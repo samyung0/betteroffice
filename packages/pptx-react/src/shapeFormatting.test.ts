@@ -69,6 +69,7 @@ const shape: ShapeSnapshot = {
   outline: null,
   resolvedOutlineColor: null,
   mediaPartPath: null,
+  link: null,
   graphic: null,
   textStories: [],
   children: [],
