@@ -229,3 +229,83 @@ it('presents a deck through the viewer handle', async () => {
     handle.dispose();
   }
 });
+
+it('hands a click on a linked picture to the host instead of advancing', async () => {
+  const film = 'https://capy.example/film/1';
+  const linked: SlideDisplayList = {
+    ...frame(''),
+    primitives: [
+      { kind: 'image', name: 'Film', objectId: 2, x: 80, y: 45, w: 160, h: 90, link: film },
+    ],
+  };
+  const draws: HTMLCanvasElement[] = [];
+  const context = spyOn(HTMLCanvasElement.prototype, 'getContext').mockImplementation(
+    function (this: HTMLCanvasElement) {
+      const canvas = this;
+      return new Proxy(
+        {},
+        {
+          get: (_target, key) => (key === 'drawImage' ? () => draws.push(canvas) : () => {}),
+        }
+      ) as CanvasRenderingContext2D;
+    } as unknown as typeof HTMLCanvasElement.prototype.getContext
+  );
+  const clicks: unknown[] = [];
+  try {
+    const view = render(
+      <PresentationOverlay
+        handle={{ layoutSlide: (index) => (index === 0 ? linked : frame('')) }}
+        slideCount={2}
+        startIndex={0}
+        resolveImage={() => null}
+        onExit={() => {}}
+        onError={() => {}}
+        onLinkedPicture={(event) => clicks.push(event)}
+      />
+    );
+    const canvas = view.container.querySelector('canvas')!;
+    canvas.getBoundingClientRect = () => new DOMRect(100, 50, 640, 360);
+    await waitFor(() => expect(draws).toContain(canvas));
+    const dialog = view.getByRole('dialog');
+    fireEvent.click(dialog, { clientX: 420, clientY: 230 });
+    expect(clicks).toEqual([{ url: film, rect: { x: 260, y: 140, width: 320, height: 180 } }]);
+    expect(view.getByText('1 / 2')).toBeTruthy();
+    fireEvent.click(dialog, { clientX: 110, clientY: 60 });
+    expect(view.getByText('2 / 2')).toBeTruthy();
+    expect(clicks.length).toBe(1);
+  } finally {
+    context.mockRestore();
+  }
+});
+
+it("follows the host's full screen and never requests its own", () => {
+  const requestFullscreen = spyOn(HTMLElement.prototype, 'requestFullscreen').mockImplementation(
+    () => Promise.resolve()
+  );
+  let requests = 0;
+  let exits = 0;
+  const props = {
+    handle: { layoutSlide: () => ({ ...frame(''), primitives: [] }) },
+    slideCount: 2,
+    startIndex: 0,
+    resolveImage: () => null,
+    onExit: () => {
+      exits++;
+    },
+    onError: () => {},
+  };
+  const fullscreen = (active: boolean) => ({ active, request: () => requests++ });
+  try {
+    const view = render(<PresentationOverlay {...props} fullscreen={fullscreen(false)} />);
+    fireEvent.click(view.getByRole('button', { name: 'Full screen' }));
+    expect(requests).toBe(1);
+    view.rerender(<PresentationOverlay {...props} fullscreen={fullscreen(true)} />);
+    expect(view.queryByRole('button', { name: 'Full screen' })).toBeNull();
+    expect(exits).toBe(0);
+    view.rerender(<PresentationOverlay {...props} fullscreen={fullscreen(false)} />);
+    expect(exits).toBe(1);
+    expect(requestFullscreen).not.toHaveBeenCalled();
+  } finally {
+    requestFullscreen.mockRestore();
+  }
+});

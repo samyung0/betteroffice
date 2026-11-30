@@ -7,6 +7,7 @@ export type {
   PptxTextSelection,
   PptxTextSelectionTarget,
 } from './PptxEditor';
+export type { LinkedPictureEvent } from './linkedPictures';
 export {
   NotesWindow,
   NOTES_WINDOW_FEATURES,
