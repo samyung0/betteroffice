@@ -3,7 +3,12 @@ import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import type { CSSProperties, KeyboardEvent as ReactKeyboardEvent } from 'react';
 import { createPortal } from 'react-dom';
 import { useTranslation } from '../i18n';
-import { type LinkedPictureEvent, linkedPictureAt, linkedPictureEvent } from '../linkedPictures';
+import {
+  type LinkedPictureAction,
+  type LinkedPictureEvent,
+  linkedPictureAt,
+  linkedPictureEvent,
+} from '../linkedPictures';
 import { slidePoint } from '../interactions';
 import { type NotesWindow, type NotesWindowState, isWindow } from '../notesWindow';
 import {
@@ -43,6 +48,7 @@ export function PresentationOverlay({
   onExit,
   onError,
   onLinkedPicture,
+  linkedPictureAction,
   fullscreen: hostFullscreen,
 }: {
   handle: PresentationSource;
@@ -58,8 +64,10 @@ export function PresentationOverlay({
   /** The show ended at this slide (0-based). */
   onExit: (index: number) => void;
   onError: (error: unknown) => void;
-  /** A click on a picture with a link; it does not advance the slide. */
+  /** A click on a linked picture the host plays; it does not advance the slide. */
   onLinkedPicture?: (event: LinkedPictureEvent) => void;
+  /** Labels a linked picture the host plays, null for an ordinary one; without it, every http(s) link plays. */
+  linkedPictureAction?: LinkedPictureAction;
   /** Full screen the host owns: the show never requests or leaves it itself. */
   fullscreen?: { active: boolean; request: () => void };
 }) {
@@ -76,6 +84,8 @@ export function PresentationOverlay({
   const [timer, setTimer] = useState(() => startTimer(Date.now()));
   const [notesSize, setNotesSize] = useState(() => validNotesSize(defaultNotesSize));
   const [menuOpen, setMenuOpen] = useState(false);
+  const [overLink, setOverLink] = useState(false);
+  useEffect(() => setOverLink(false), [index]);
   const notes: NotesWindowState = useSyncExternalStore(
     notesWindow?.subscribe ?? noSubscription,
     notesWindow?.get ?? noWindow
@@ -166,7 +176,6 @@ export function PresentationOverlay({
   useEffect(() => {
     if (!hostOwned || wasActive.current === hostActive) return;
     wasActive.current = hostActive;
-    // Back on top of the host's full-screen element, or out of the show.
     if (hostActive) raiseDialog();
     else leftFullscreen();
   }, [hostActive]);
@@ -253,8 +262,8 @@ export function PresentationOverlay({
     if (!onLinkedPicture || !frame || !canvas) return null;
     const rect = canvas.getBoundingClientRect();
     const point = slidePoint(rect, frame, clientX, clientY);
-    const picture = point ? linkedPictureAt(frame, point) : null;
-    return picture ? linkedPictureEvent(picture, frame, rect) : null;
+    const linked = point ? linkedPictureAt(frame, point, linkedPictureAction) : null;
+    return linked ? linkedPictureEvent(linked.picture, frame, rect) : null;
   };
 
   const timerAction = (action: 'pause' | 'resume' | 'reset') => {
@@ -276,7 +285,19 @@ export function PresentationOverlay({
         ref={dialogRef}
         aria-label={t('presentation.label')}
         tabIndex={-1}
-        style={styles.presentationOverlay}
+        style={{
+          ...styles.presentationOverlay,
+          cursor: onLinkedPicture && !overLink ? 'default' : 'pointer',
+        }}
+        onPointerMove={
+          onLinkedPicture
+            ? (event) =>
+                setOverLink(
+                  event.target === dialogRef.current &&
+                    Boolean(linkedPictureAtEvent(event.clientX, event.clientY))
+                )
+            : undefined
+        }
         onCancel={(event) => {
           event.preventDefault();
           exit();

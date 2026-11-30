@@ -52,7 +52,12 @@ import type {
 import { EditorToolbar } from './components/EditorToolbar';
 import { PresentationOverlay } from './components/PresentationOverlay';
 import { LinkedPictureMenu, type LinkedPictureMenuState } from './components/LinkedPictureMenu';
-import { type LinkedPictureEvent, linkedPictureAt, linkedPictureEvent } from './linkedPictures';
+import {
+  type LinkedPictureAction,
+  type LinkedPictureEvent,
+  linkedPictureAt,
+  linkedPictureEvent,
+} from './linkedPictures';
 import { type NotesWindow, ownNotesWindow } from './notesWindow';
 import type {
   FormattingAction,
@@ -264,12 +269,16 @@ export interface PptxEditorProps {
    */
   textMark?: { storyId: string; color: string; holds: (text: string) => boolean } | null;
   /**
-   * A Ctrl- or Cmd-click on a picture with a link, its context menu item
-   * (`linkedPictureAction`), or a click on one in the show.
+   * A Ctrl- or Cmd-click on a linked picture the host plays, its context menu
+   * item, or a click on one in the show.
    */
   onLinkedPicture?: (event: LinkedPictureEvent) => void;
-  /** The label of a linked picture's context menu item; null for none. */
-  linkedPictureAction?: (url: string) => string | null;
+  /**
+   * Given the topmost linked picture under the pointer, the label of its
+   * context menu item, or null for an ordinary picture. Without it, every
+   * http(s) link plays and pictures get no menu item.
+   */
+  linkedPictureAction?: LinkedPictureAction;
   /** Full screen the host owns for the show (`PresentationOverlay`'s `fullscreen`). */
   presentationFullscreen?: { active: boolean; request: () => void };
 }
@@ -1597,11 +1606,11 @@ function PptxEditorContent({
     );
     if (!point) return;
     if (onLinkedPicture && (event.ctrlKey || event.metaKey)) {
-      const picture = linkedPictureAt(current.frame, point);
-      if (picture) {
+      const linked = linkedPictureAt(current.frame, point, linkedPictureAction);
+      if (linked) {
         event.preventDefault();
         onLinkedPicture(
-          linkedPictureEvent(picture, current.frame, event.currentTarget.getBoundingClientRect())
+          linkedPictureEvent(linked.picture, current.frame, event.currentTarget.getBoundingClientRect())
         );
         return;
       }
@@ -1918,7 +1927,7 @@ function PptxEditorContent({
         onLinkedPicture &&
           (event.ctrlKey || event.metaKey) &&
           point &&
-          linkedPictureAt(current.frame, point)
+          linkedPictureAt(current.frame, point, linkedPictureAction)
       )
     );
   };
@@ -1934,26 +1943,27 @@ function PptxEditorContent({
     if (!onLinkedPicture || !current?.frame || activeTool !== 'select') return;
     const canvas = event.currentTarget.getBoundingClientRect();
     const point = slidePoint(canvas, current.frame, event.clientX, event.clientY);
-    const picture = point ? linkedPictureAt(current.frame, point) : null;
-    if (!picture) return;
-    // macOS turns a Ctrl-click into this menu; the pointerdown opened the link.
+    const linked = point ? linkedPictureAt(current.frame, point, linkedPictureAction) : null;
+    if (!linked) return;
     if (event.button === 0 && event.ctrlKey) {
       event.preventDefault();
       return;
     }
-    const slide = current.snapshot.slides[current.slideIndex];
-    const shape = slide && picture.shapeId ? findTopLevelShape(slide, picture.shapeId) : null;
-    const label = slide && shape ? linkedPictureAction?.(picture.link) : null;
-    if (!slide || !shape || !label) return;
+    if (linked.label === null) return;
     event.preventDefault();
-    setSelection(null);
-    setMultiSelection(null);
-    setShapeSelection({ slideId: slide.id, shapeId: shape.id });
+    const slide = current.snapshot.slides[current.slideIndex];
+    const shape =
+      slide && linked.picture.shapeId ? findTopLevelShape(slide, linked.picture.shapeId) : null;
+    if (slide && shape) {
+      setSelection(null);
+      setMultiSelection(null);
+      setShapeSelection({ slideId: slide.id, shapeId: shape.id });
+    }
     setLinkMenu({
-      label,
+      label: linked.label,
       x: event.clientX,
       y: event.clientY,
-      picture: linkedPictureEvent(picture, current.frame, canvas),
+      picture: linkedPictureEvent(linked.picture, current.frame, canvas),
     });
   };
 
@@ -3832,6 +3842,7 @@ function PptxEditorContent({
           }}
           onError={reportError}
           onLinkedPicture={onLinkedPicture}
+          linkedPictureAction={linkedPictureAction}
           fullscreen={presentationFullscreen}
         />
       ) : null}

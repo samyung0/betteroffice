@@ -125,11 +125,16 @@ describe('PptxEditor linked pictures', () => {
     expect(errors).toEqual([]);
   }, 60_000);
 
-  it("offers the host's context menu item on a linked picture", async () => {
-    const { canvas, center, clicks, errors, expected, view } = await openLinked({
-      linkedPictureAction: (url) => (url === FILM ? 'Play film' : null),
+  it("offers the host's context menu item on a linked picture it is asked about", async () => {
+    const asked: ImagePrimitive[] = [];
+    const { canvas, center, clicks, errors, expected, picture, view } = await openLinked({
+      linkedPictureAction: (candidate) => {
+        asked.push(candidate);
+        return candidate.link === FILM ? 'Play film' : null;
+      },
     });
     fireEvent.contextMenu(canvas, { button: 2, ...center });
+    expect(asked).toEqual([picture]);
     fireEvent.click(view.getByRole('menuitem', { name: 'Play film' }));
     expect(clicks).toEqual([expected]);
     expect(view.queryByRole('menuitem', { name: 'Play film' })).toBeNull();
@@ -137,10 +142,17 @@ describe('PptxEditor linked pictures', () => {
     expect(errors).toEqual([]);
   }, 60_000);
 
-  it('adds no context menu item when the host gives no label', async () => {
-    const { canvas, center, view } = await openLinked({ linkedPictureAction: () => null });
+  it('treats a linked picture the host refuses as an ordinary picture', async () => {
+    const { api, canvas, center, clicks, pointerDown, pointerUp, view } = await openLinked({
+      linkedPictureAction: () => null,
+    });
     fireEvent.contextMenu(canvas, { button: 2, ...center });
     expect(view.queryByRole('menu')).toBeNull();
+    act(() => api.clearSelection());
+    pointerDown({ ctrlKey: true });
+    pointerUp();
+    expect(clicks).toEqual([]);
+    expect(canvas.getAttribute('aria-label')).toContain('film.png');
   }, 60_000);
 
   it("passes the host's full screen to its show", async () => {

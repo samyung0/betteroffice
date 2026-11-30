@@ -10,14 +10,28 @@ export interface LinkedPictureEvent {
 
 type LinkedPicture = ImagePrimitive & { link: string };
 
-/** The topmost picture with a link under a frame point. */
+/** Labels a picture the host plays, null for one it does not. */
+export type LinkedPictureAction = (picture: ImagePrimitive) => string | null;
+
+/**
+ * The topmost picture under a frame point when it has a link the host plays:
+ * with `action`, one it labels; without, any.
+ */
 export function linkedPictureAt(
   frame: Pick<SlideDisplayList, 'primitives'>,
-  point: SlidePoint
-): LinkedPicture | null {
+  point: SlidePoint,
+  action?: LinkedPictureAction
+): { picture: LinkedPicture; label: string | null } | null {
+  const picture = pictureAt(frame, point);
+  if (!picture?.link) return null;
+  const label = action ? action(picture) : null;
+  return action && label === null ? null : { picture: picture as LinkedPicture, label };
+}
+
+function pictureAt(frame: Pick<SlideDisplayList, 'primitives'>, point: SlidePoint): ImagePrimitive | null {
   for (let index = frame.primitives.length - 1; index >= 0; index -= 1) {
     const primitive = frame.primitives[index];
-    if (primitive.kind !== 'image' || !primitive.link) continue;
+    if (primitive.kind !== 'image') continue;
     const local = localPoint(primitive, point);
     if (
       local.x >= Math.fround(primitive.x) &&
@@ -25,7 +39,7 @@ export function linkedPictureAt(
       local.y >= Math.fround(primitive.y) &&
       local.y <= farEdge(primitive.y, primitive.h)
     ) {
-      return primitive as LinkedPicture;
+      return primitive;
     }
   }
   return null;

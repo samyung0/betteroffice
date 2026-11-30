@@ -1134,6 +1134,43 @@ fn link_value(link: Option<&str>) -> Any {
     link.map_or(Any::Null, Any::from)
 }
 
+/// A picture's link, refused unless it is an http(s) address and a source
+/// picture's is the file's own.
+fn shape_link<T: ReadTxn>(
+    shape: &MapRef,
+    txn: &T,
+    shape_id: &str,
+    kind: ShapeKind,
+    package: &PptxPackage,
+) -> EditResult<Option<String>> {
+    let link = match shape.get(txn, LINK) {
+        None | Some(Out::Any(Any::Null)) => None,
+        Some(Out::Any(Any::String(link))) => Some(link.to_string()),
+        Some(_) => {
+            return Err(EditError::InvalidState(format!(
+                "invalid link on {shape_id}"
+            )));
+        }
+    };
+    if let Some(link) = &link {
+        if kind != ShapeKind::Picture || !pptx_parse::is_picture_link(link) {
+            return Err(EditError::InvalidState(format!(
+                "invalid link on {shape_id}"
+            )));
+        }
+        crate::model::validate_xml_text(link)
+            .map_err(|error| EditError::InvalidState(error.to_string()))?;
+    }
+    if let Some(ShapeNode::Picture(source)) = source_node(package, shape_id)
+        && source.link != link
+    {
+        return Err(EditError::InvalidState(format!(
+            "the link of source picture {shape_id} changed"
+        )));
+    }
+    Ok(link)
+}
+
 fn validate_text_anchor(anchor: &str) -> EditResult<()> {
     if matches!(anchor, "t" | "ctr" | "b") {
         Ok(())
@@ -1456,7 +1493,7 @@ pub(crate) fn snapshot_shape<T: ReadTxn>(
             _ => None,
         },
         blip_effects: optional_json(&shape, txn, "blipEffectsJson")?.unwrap_or_default(),
-        link: map_string(&shape, txn, LINK),
+        link: shape_link(&shape, txn, shape_id, kind, package)?,
         text_anchor: match map_string(&shape, txn, TEXT_ANCHOR) {
             Some(anchor) => {
                 validate_text_anchor(&anchor)

@@ -302,3 +302,81 @@ fn only_http_links_of_bounded_length_can_be_inserted() {
             .is_ok()
     );
 }
+
+/// A peer's update that sets `link` on shape `shape_id` to `link`.
+fn remote_link(session: &DeckSession, shape_id: &str, link: Any) -> Vec<u8> {
+    let peer = DeckSession::open_from_update_with_source(
+        &session.encode_state_as_update_v1(),
+        &linked_deck(),
+        9_399,
+    )
+    .unwrap();
+    let before = peer.encode_state_vector_v1();
+    {
+        let mut txn = peer.yrs_doc().transact_mut();
+        let shapes = txn.get_map("pptx:shapes").unwrap();
+        let shape = shapes
+            .get(&txn, shape_id)
+            .unwrap()
+            .cast::<MapRef>()
+            .unwrap();
+        shape.insert(&mut txn, "link", link);
+    }
+    peer.encode_diff_v1(&before).unwrap()
+}
+
+#[test]
+fn a_remote_link_must_be_an_http_address_on_a_picture() {
+    let session = DeckSession::open(&linked_deck(), 9_340).unwrap();
+    let slide = session.snapshot().unwrap().slides[0].id.clone();
+    let inserted = session
+        .add_picture(&EditCtx::local("test"), &slide, &draft(Some(FILM_C)))
+        .unwrap()
+        .shape_id;
+    let text_shape = session.snapshot().unwrap().slides[0]
+        .shapes
+        .iter()
+        .find(|shape| shape.kind == ShapeKind::Shape)
+        .unwrap()
+        .id
+        .clone();
+    let before = session.snapshot().unwrap();
+    for (shape, link) in [
+        (&inserted, Any::from("javascript:alert(1)")),
+        (&inserted, Any::from("https://capy.example/\u{1}")),
+        (
+            &inserted,
+            Any::from(format!("https://capy.example/{}", "a".repeat(2_048))),
+        ),
+        (&inserted, Any::Number(1.0)),
+        (&text_shape, Any::from(FILM_A)),
+    ] {
+        let update = remote_link(&session, shape, link.clone());
+        assert!(
+            session.apply_update_v1(&update).is_err(),
+            "{shape} {link:?}"
+        );
+        assert_eq!(session.snapshot().unwrap(), before);
+    }
+    let update = remote_link(&session, &inserted, Any::from(FILM_B));
+    session.apply_update_v1(&update).unwrap();
+    assert_eq!(
+        find(&session, "Inserted film").1.link.as_deref(),
+        Some(FILM_B)
+    );
+}
+
+#[test]
+fn a_source_picture_link_cannot_change_remotely() {
+    let session = DeckSession::open(&linked_deck(), 9_350).unwrap();
+    let (_, picture) = find(&session, "Media fixture");
+    let before = session.snapshot().unwrap();
+    for link in [Any::from(FILM_B), Any::Null] {
+        let update = remote_link(&session, &picture.id, link);
+        assert!(session.apply_update_v1(&update).is_err());
+        assert_eq!(session.snapshot().unwrap(), before);
+    }
+    let mut saved = file_links(&session.save().unwrap());
+    saved.sort();
+    assert_eq!(saved, linked());
+}

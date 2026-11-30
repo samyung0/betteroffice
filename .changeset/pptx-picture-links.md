@@ -1,7 +1,7 @@
 ---
-"@betteroffice/pptx": patch
-"@betteroffice/pptx-react": patch
-"@betteroffice/rust-crates": patch
+"@betteroffice/pptx": minor
+"@betteroffice/pptx-react": minor
+"@betteroffice/rust-crates": minor
 ---
 
-Pictures keep their http(s) click link: `link` on snapshots and image primitives, `insertImage` option `link`, and `PptxEditor` props `onLinkedPicture` (Ctrl/Cmd-click, show click), `linkedPictureAction` and `presentationFullscreen`. `PresentationOverlay` gains `onLinkedPicture` and host-owned `fullscreen`. Opt-in. Deck schema is now 7.0.
+Pictures keep their http(s) click link, on by default: `link` on snapshots and image primitives, and `insertImage` option `link`. Adds `onLinkedPicture`, `linkedPictureAction` and host-owned full screen to `PptxEditor` and `PresentationOverlay`. Deck schema moves to 7.0, so older peers refuse stored decks.
