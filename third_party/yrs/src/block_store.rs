@@ -211,7 +211,12 @@ impl ClientBlockList {
                 }
             }
         }
-        // Remove the merged blocks, moving each kept one at most once.
+        self.remove_merged(&merged, work);
+    }
+
+    /// Patched for BetterOffice: removes the `merged` blocks, moving each kept
+    /// one at most once.
+    fn remove_merged(&mut self, merged: &BTreeSet<usize>, work: &mut Work) {
         let Some(&first) = merged.first() else {
             return;
         };
@@ -226,37 +231,74 @@ impl ClientBlockList {
         self.inner.truncate(write);
     }
 
+    /// Patched for BetterOffice: squashes the block at `right` into the one at
+    /// `left` if it can, as [Self::squash_left] did for each pair; the block
+    /// at `right` stays in the list.
+    fn squash_into(&mut self, left: usize, right: usize) -> bool {
+        let left = unsafe { &mut *self.inner[left].get() };
+        let right = unsafe { &mut *self.inner[right].get() };
+        if !(left.is_deleted() == right.is_deleted()
+            && left.same_type(right)
+            && left.try_squash(right))
+        {
+            return false;
+        }
+        // update parent's map entry if necessary
+        if let Block::Item(right) = right {
+            if let Some(parent_sub) = &right.parent_sub {
+                if let Some(mut parent) = right.parent.as_branch().copied() {
+                    let e = parent.map.get_mut(parent_sub).unwrap();
+                    if &**e == &**right {
+                        *e = left.as_item().unwrap(); // already confirmed they're the same_type
+                    }
+                }
+            }
+        }
+        true
+    }
+
+    /// Patched for BetterOffice: squashes each block from `first` (at least 1)
+    /// on into the one on its left where it can, as upstream's commit did with
+    /// [Self::squash_left] from the last block back, but from left to right.
+    /// Squashing from the right copied the run merged so far at every step,
+    /// quadratic in a run; appending each block to the run on its left copies
+    /// it once.
+    /// The same blocks merge into the same result: whether one merges reads
+    /// the run's id, origin, right origin and flags, which are its first
+    /// block's and shared by all of it. As upstream, the run reaching `first`
+    /// then merges on left while it can. Past the work budget, merge no more.
+    pub(crate) fn squash_forward(&mut self, first: usize, work: &mut Work) {
+        let mut merged: BTreeSet<usize> = BTreeSet::new();
+        let mut head = first - 1;
+        for right in first..self.inner.len() {
+            if work.over() {
+                break;
+            }
+            if self.squash_into(head, right) {
+                merged.insert(right);
+            } else {
+                head = right;
+            }
+        }
+        if merged.contains(&first) {
+            let mut right = first - 1;
+            while right > 0 && self.squash_into(right - 1, right) {
+                merged.insert(right);
+                right -= 1;
+            }
+        }
+        self.remove_merged(&merged, work);
+    }
+
     /// Attempts to squash block at a given `index` with a corresponding block on its left side.
     /// If this succeeds, block under a given `index` will be removed, and its contents will be
     /// squashed into its left neighbor. In such case a squash result will be returned in order to
     /// later on rewire left/right neighbor changes that may have occurred as a result of squashing
     /// and block removal.
     pub(crate) fn squash_left(&mut self, pos: usize, work: &mut Work) -> usize {
-        let mut right = unsafe { &mut *self.inner[pos].get() };
         let mut i = pos;
-        while i > 0 {
-            let left = unsafe { &mut *self.inner[i - 1].get() };
-            if left.is_deleted() == right.is_deleted()
-                && left.same_type(right)
-                && left.try_squash(right)
-            {
-                // update parent's map entry if necessary
-                if let Block::Item(right) = right {
-                    if let Some(parent_sub) = &right.parent_sub {
-                        if let Some(mut parent) = right.parent.as_branch().copied() {
-                            let e = parent.map.get_mut(parent_sub).unwrap();
-                            if &**e == &**right {
-                                *e = left.as_item().unwrap(); // already confirmed they're the same_type
-                            }
-                        }
-                    }
-                }
-            } else {
-                break;
-            }
-
+        while i > 0 && self.squash_into(i - 1, i) {
             i -= 1;
-            right = left;
         }
 
         let merged = pos - i;

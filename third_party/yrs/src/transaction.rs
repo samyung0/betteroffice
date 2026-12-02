@@ -1201,12 +1201,10 @@ impl<'doc> TransactionMut<'doc> {
             if let Some(first_clock) = ids.clock_start() {
                 let (blocks, work) =
                     unsafe { self.store.blocks.client_and_work(client).unwrap_unchecked() };
-                // we iterate from right to left so we can safely remove entries
                 let first_change_pos = blocks.find_index(first_clock).unwrap_or_default().max(1);
-                let mut i = blocks.len() - 1;
-                // Patched for BetterOffice: past the work budget, merge no more.
-                while i >= first_change_pos && !work.over() {
-                    i = i.saturating_sub(1 + blocks.squash_left(i, work));
+                // Patched for BetterOffice: from left to right, in one pass.
+                if first_change_pos < blocks.len() {
+                    blocks.squash_forward(first_change_pos, work);
                 }
             }
         }

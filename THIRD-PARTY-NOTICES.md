@@ -166,6 +166,14 @@ Transactions and updates:
   by `try_squash_with` in `src/id_set.rs`); upstream moved the list's tail
   once per range, quadratic in a commit that deletes in many places (tested
   in `crates/docx-edit/tests/yrs_squash_once.rs`);
+- a commit merges the run of blocks it inserted from left to right, each
+  block onto the head of its run, and removes the merged blocks in one pass
+  (`ClientBlockList::squash_forward` in `src/block_store.rs`, called by
+  `src/transaction.rs`); an item's merged length adds the two lengths
+  (`Item::try_squash` in `src/block.rs`). Upstream merged right to left,
+  copying the run so far and counting its UTF-16 length again at every
+  block, quadratic in the run. The merged blocks are the same (tested in
+  `crates/pptx-edit/tests/yrs_hostile.rs`);
 - a pending update waits on each client's held state (`BlockStore::get_state`
   in `src/block_store.rs`, used by `src/update.rs` and `src/transaction.rs`)
   instead of its clock past skips, and on every client its stacked structs

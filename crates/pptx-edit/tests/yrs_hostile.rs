@@ -584,3 +584,77 @@ fn deletions_out_of_order_merge_into_the_sorted_set() {
         }
     }
 }
+
+/// One-character items of client 2 at the clocks of `clocks`, typed after
+/// client 1's first unit and each after the one before, as separate structs
+/// of one update.
+fn typed_run(clocks: std::ops::Range<u32>) -> Vec<u8> {
+    let mut bytes = Vec::new();
+    bytes.write_var(1u32);
+    bytes.write_var(clocks.len() as u32);
+    bytes.write_var(2u64);
+    bytes.write_var(clocks.start);
+    for clock in clocks {
+        bytes.write_u8(0x80 | 4); // an origin, a string
+        match clock {
+            0 => {
+                bytes.write_var(1u64);
+                bytes.write_var(0u32);
+            }
+            _ => {
+                bytes.write_var(2u64);
+                bytes.write_var(clock - 1);
+            }
+        }
+        bytes.write_string("y");
+    }
+    bytes.write_var(0u32);
+    bytes
+}
+
+/// Security regression (Capy 2 s cap review, 2026-12-02): at commit yrs
+/// merged a run of new items from its last one back, so each merge copied,
+/// and counted the UTF-16 units of, the run merged so far: 160,000
+/// one-character items of one 1.1 MB update held the commit 8.4 s in a
+/// release build. The fork appends each item to the run on its left. Such a
+/// run ends as one item holding all of it, and a run of 2,000 encodes the
+/// same as the run applied one item per update. Fails if the run is not
+/// merged into one, if it encodes otherwise, or by taking minutes, as
+/// before, in a debug build.
+#[test]
+fn a_long_run_of_new_items_merges_left_to_right_into_one() {
+    let room = || {
+        let doc = Doc::with_client_id(1);
+        doc.get_or_insert_text("t")
+            .insert(&mut doc.transact_mut(), 0, "x");
+        doc
+    };
+    let apply = |doc: &Doc, bytes: &[u8]| {
+        doc.transact_mut()
+            .apply_update(Update::decode_v1(bytes).unwrap())
+            .unwrap();
+    };
+    let state = |doc: &Doc| {
+        doc.transact()
+            .encode_state_as_update_v1(&StateVector::default())
+    };
+    let long = room();
+    apply(&long, &typed_run(0..160_000));
+    let text = long.get_or_insert_text("t").get_string(&long.transact());
+    assert_eq!(text, format!("x{}", "y".repeat(160_000)));
+    let encoded = Update::decode_v1(&state(&long)).unwrap();
+    let of_two = encoded
+        .blocks()
+        .filter(|block| {
+            matches!(block, UpdateBlock::Item(item) if item.id().client == ClientID::new(2))
+        })
+        .count();
+    assert_eq!(of_two, 1);
+
+    let (at_once, one_by_one) = (room(), room());
+    apply(&at_once, &typed_run(0..2_000));
+    for clock in 0..2_000 {
+        apply(&one_by_one, &typed_run(clock..clock + 1));
+    }
+    assert_eq!(state(&at_once), state(&one_by_one));
+}

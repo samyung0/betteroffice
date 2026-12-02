@@ -778,7 +778,9 @@ impl ItemPtr {
             && (!self.info.is_linked() && !other.info.is_linked()) // linked items cannot be merged
             && self.content.try_squash(&other.content)
         {
-            self.len = self.content.len(OffsetKind::Utf16);
+            // Patched for BetterOffice: the lengths add up; counting the merged
+            // text's UTF-16 units again read all of it at every merge.
+            self.len += other.len;
             if let Some(mut right_right) = other.right {
                 right_right.left = Some(*self);
             }
