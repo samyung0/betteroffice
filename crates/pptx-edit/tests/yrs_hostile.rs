@@ -2,11 +2,16 @@
 //! `third_party/yrs` sits outside the cargo workspace, so its own unit tests
 //! never run in CI; these do.
 
+use std::sync::{Arc, Mutex};
+
 use yrs::block::ClientID;
 use yrs::encoding::write::Write;
 use yrs::types::text::YChange;
 use yrs::updates::decoder::Decode;
-use yrs::{Any, Doc, GetString, ID, Out, ReadTxn, Text, Transact, Update, UpdateBlock};
+use yrs::{
+    Any, Array, ArrayPrelim, Doc, GetString, ID, Map, MapPrelim, Out, ReadTxn, StateVector, Text,
+    Transact, Update, UpdateBlock,
+};
 
 /// An update of one client with one item whose content is a single `Any`
 /// value starting with `value`, under the root text "t".
@@ -317,5 +322,265 @@ fn an_item_next_to_a_collected_unit_is_collected_as_in_yjs() {
             }
         }
         assert_eq!(content_text(&doc), case.text, "{}", case.name);
+    }
+}
+
+/// Whether each client's ranges in `set` are ascending and apart, as Yjs
+/// writes a delete set.
+fn ascending(set: &yrs::IdSet) -> bool {
+    set.iter().all(|(_, ranges)| {
+        let ranges: Vec<_> = ranges.iter().collect();
+        ranges.windows(2).all(|pair| pair[0].end < pair[1].start)
+    })
+}
+
+/// Each update `doc` writes from here on.
+fn written(doc: &Doc) -> (yrs::Subscription, Arc<Mutex<Vec<Vec<u8>>>>) {
+    let updates = Arc::new(Mutex::new(Vec::new()));
+    let seen = Arc::clone(&updates);
+    let subscription = doc
+        .observe_update_v1(move |_, event| seen.lock().unwrap().push(event.update.clone()))
+        .unwrap();
+    (subscription, updates)
+}
+
+/// The delete set of the last update in `updates`.
+fn last_deletes(updates: &Mutex<Vec<Vec<u8>>>) -> yrs::IdSet {
+    let bytes = updates.lock().unwrap().pop().unwrap();
+    Update::decode_v1(&bytes).unwrap().delete_set().clone()
+}
+
+fn ranges(set: &yrs::IdSet) -> usize {
+    set.iter().map(|(_, ranges)| ranges.iter().count()).sum()
+}
+
+/// One-unit deletions of `client` at `clocks`, in that order, as an update.
+fn deletions(client: u64, clocks: impl ExactSizeIterator<Item = u32>) -> Vec<u8> {
+    let mut bytes = Vec::new();
+    bytes.write_var(0u32); // no structs
+    bytes.write_var(1u32); // one client deletes
+    bytes.write_var(client);
+    bytes.write_var(clocks.len() as u32);
+    for clock in clocks {
+        bytes.write_var(clock);
+        bytes.write_var(1u32);
+    }
+    bytes
+}
+
+/// Security regression (Capy admission audit, 2026-12-01): a transaction
+/// kept its deleted ids sorted by inserting each in place, so every id
+/// deleted out of clock order moved all after it: a peer's 100,000
+/// one-unit deletions written backwards, or a local delete running right
+/// to left, cost quadratic moves. They are appended and sorted once, so
+/// the transaction's set and the update it writes come out ascending and
+/// apart however the ids came. Fails if one comes out of order.
+#[test]
+fn deletions_out_of_clock_order_leave_a_sorted_delete_set() {
+    let doc = Doc::with_client_id(1);
+    let text = doc.get_or_insert_text("t");
+    text.insert(&mut doc.transact_mut(), 0, &"ab".repeat(1_000));
+    let (_local, local) = written(&doc);
+    {
+        let mut txn = doc.transact_mut();
+        for at in (0..1_000).rev() {
+            text.remove_range(&mut txn, 2 * at, 1);
+        }
+        txn.commit();
+        assert!(ascending(txn.delete_set()));
+        let update = Update::decode_v1(&txn.encode_update_v1()).unwrap();
+        assert!(ascending(update.delete_set()));
+    }
+    assert_eq!(text.get_string(&doc.transact()), "b".repeat(1_000));
+    let deleted = last_deletes(&local);
+    assert!(ascending(&deleted));
+    assert_eq!(ranges(&deleted), 1_000);
+
+    let peer = Doc::with_client_id(2);
+    let text = peer.get_or_insert_text("t");
+    text.insert(&mut peer.transact_mut(), 0, &"ab".repeat(1_000));
+    let (_remote, remote) = written(&peer);
+    let backwards = deletions(2, (0..1_000).rev().map(|at| 2 * at));
+    peer.transact_mut()
+        .apply_update(Update::decode_v1(&backwards).unwrap())
+        .unwrap();
+    assert_eq!(text.get_string(&peer.transact()), "b".repeat(1_000));
+    assert!(ascending(&last_deletes(&remote)));
+}
+
+/// Security regression (Capy admission audit, 2026-12-01): deleting a type
+/// deletes its content, in list order, which runs against clock order for
+/// values each put first: the cascade's ids came in backwards, interleaved
+/// with a second list's. The update names them ascending and apart, and a
+/// peer applying it deletes the list and keeps the other. Fails if the
+/// cascade's set comes out of order or the peer reads it differently.
+#[test]
+fn a_cascade_against_clock_order_leaves_a_sorted_delete_set() {
+    let doc = Doc::with_client_id(1);
+    let map = doc.get_or_insert_map("m");
+    {
+        let mut txn = doc.transact_mut();
+        let first = map.insert(&mut txn, "first", ArrayPrelim::default());
+        let second = map.insert(&mut txn, "second", ArrayPrelim::default());
+        for value in 0..1_000 {
+            first.insert(&mut txn, 0, value);
+            second.insert(&mut txn, 0, value);
+        }
+    }
+    let peer = Doc::with_client_id(2);
+    let state = doc
+        .transact()
+        .encode_state_as_update_v1(&StateVector::default());
+    peer.transact_mut()
+        .apply_update(Update::decode_v1(&state).unwrap())
+        .unwrap();
+    let (_writes, writes) = written(&doc);
+    map.remove(&mut doc.transact_mut(), "first");
+    let update = writes.lock().unwrap().pop().unwrap();
+    let deleted = Update::decode_v1(&update).unwrap().delete_set().clone();
+    assert!(ascending(&deleted));
+    // The list's own item and each of its values, apart from the other's.
+    assert_eq!(ranges(&deleted), 1_001);
+    peer.transact_mut()
+        .apply_update(Update::decode_v1(&update).unwrap())
+        .unwrap();
+    let txn = peer.transact();
+    let map = txn.get_map("m").unwrap();
+    assert!(map.get(&txn, "first").is_none());
+    let Some(Out::YArray(second)) = map.get(&txn, "second") else {
+        panic!("second list gone");
+    };
+    assert_eq!(second.len(&txn), 1_000);
+}
+
+/// Security regression (Capy admission audit, 2026-12-01): yrs deleted a
+/// type's content and collected it by recursion, once per level, so a chain
+/// of 8,000 nested maps and the deletion of its top overflowed a server
+/// worker's 2 MiB stack, which aborts the process. Both walk an explicit
+/// stack: a chain of 20,000 deleted locally, and by a peer's update naming
+/// only its top, stays on a 2 MiB thread. Fails by aborting the test.
+#[test]
+fn a_deep_chain_is_deleted_and_collected_on_a_small_stack() {
+    let left = std::thread::Builder::new()
+        .stack_size(2 << 20)
+        .spawn(|| {
+            let doc = Doc::with_client_id(1);
+            let root = doc.get_or_insert_map("blocks");
+            {
+                let mut txn = doc.transact_mut();
+                let mut current: yrs::MapRef = root.insert(&mut txn, "d", MapPrelim::default());
+                for _ in 1..20_000 {
+                    current = current.insert(&mut txn, "k", MapPrelim::default());
+                }
+            }
+            let peer = Doc::with_client_id(2);
+            let state = doc
+                .transact()
+                .encode_state_as_update_v1(&StateVector::default());
+            peer.transact_mut()
+                .apply_update(Update::decode_v1(&state).unwrap())
+                .unwrap();
+            root.remove(&mut doc.transact_mut(), "d");
+            peer.transact_mut()
+                .apply_update(Update::decode_v1(&deletions(1, std::iter::once(0))).unwrap())
+                .unwrap();
+            let blocks = peer.get_or_insert_map("blocks");
+            (root.len(&doc.transact()), blocks.len(&peer.transact()))
+        })
+        .unwrap()
+        .join()
+        .unwrap();
+    assert_eq!(left, (0, 0));
+}
+
+/// Security regression (Capy admission audit, 2026-12-01): an open
+/// transaction keeps the ids it deletes appended until it commits, so the
+/// update it writes before then (`encode_update_v1`) sorts a copy. After
+/// deletions running right to left, two per unit pair, the update names each
+/// pair as one range, ascending and apart, and a peer holding the same state
+/// applies it to the same text. Fails if the copy comes out of order or
+/// unmerged.
+#[test]
+fn an_update_written_before_its_commit_names_sorted_merged_deletions() {
+    let doc = Doc::with_client_id(1);
+    let text = doc.get_or_insert_text("t");
+    text.insert(&mut doc.transact_mut(), 0, &"abc".repeat(1_000));
+    let peer = Doc::with_client_id(2);
+    let state = doc
+        .transact()
+        .encode_state_as_update_v1(&StateVector::default());
+    peer.transact_mut()
+        .apply_update(Update::decode_v1(&state).unwrap())
+        .unwrap();
+    let update = {
+        let mut txn = doc.transact_mut();
+        for at in (0..1_000).rev() {
+            text.remove_range(&mut txn, 3 * at + 1, 1);
+        }
+        for at in (0..1_000).rev() {
+            text.remove_range(&mut txn, 2 * at + 1, 1);
+        }
+        txn.encode_update_v1()
+    };
+    let deleted = Update::decode_v1(&update).unwrap().delete_set().clone();
+    assert!(ascending(&deleted));
+    assert_eq!(ranges(&deleted), 1_000);
+    peer.transact_mut()
+        .apply_update(Update::decode_v1(&update).unwrap())
+        .unwrap();
+    let peer_text = peer.get_or_insert_text("t");
+    assert_eq!(peer_text.get_string(&peer.transact()), "a".repeat(1_000));
+    assert_eq!(text.get_string(&doc.transact()), "a".repeat(1_000));
+}
+
+/// Security regression (Capy admission audit, 2026-12-01): ids a
+/// transaction appends out of order are merged into those it holds sorted,
+/// a few one by one and more in one pass, so an update that deletes nothing
+/// or deletes in order costs no pass over the set (a room's load replays
+/// every row in the transaction its base filled). A peer's deletions in any
+/// order, after others in the same transaction, leave the set that
+/// inserting each gives. Fails if the merge loses, repeats or misorders a
+/// range.
+#[test]
+fn deletions_out_of_order_merge_into_the_sorted_set() {
+    let mut seed = 7u64;
+    let mut next = move |bound: u32| {
+        seed = seed
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1_442_695_040_888_963_407);
+        ((seed >> 33) as u32) % bound
+    };
+    let doc = Doc::with_client_id(1);
+    doc.get_or_insert_text("t")
+        .insert(&mut doc.transact_mut(), 0, &"x".repeat(4_000));
+    let state = doc
+        .transact()
+        .encode_state_as_update_v1(&StateVector::default());
+    for appended in [1usize, 3, 8, 9, 40, 400] {
+        for round in 0..20 {
+            let peer = Doc::with_client_id(2);
+            peer.transact_mut()
+                .apply_update(Update::decode_v1(&state).unwrap())
+                .unwrap();
+            let mut first: Vec<u32> = (0..30).map(|_| next(4_000)).collect();
+            first.sort_unstable();
+            first.dedup();
+            let then: Vec<u32> = (0..appended).map(|_| next(4_000)).collect();
+            let mut expected = yrs::IdSet::new();
+            for &clock in first.iter().chain(&then) {
+                expected.insert(ID::new(ClientID::new(1), clock), 1);
+            }
+            let mut txn = peer.transact_mut();
+            for clocks in [&first, &then] {
+                let bytes = deletions(1, clocks.iter().copied());
+                txn.apply_update(Update::decode_v1(&bytes).unwrap())
+                    .unwrap();
+            }
+            assert_eq!(
+                txn.delete_set(),
+                &expected,
+                "{appended} appended, round {round}"
+            );
+        }
     }
 }

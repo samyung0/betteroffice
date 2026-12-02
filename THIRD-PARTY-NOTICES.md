@@ -218,7 +218,26 @@ Transactions and updates:
 - `TransactionMut::drop` (`src/transaction.rs`) skips the commit while a
   panic unwinds through it, so a second panic cannot abort the process; the
   document must then be dropped (tests in
-  `crates/pptx-edit/tests/yrs_placement.rs`).
+  `crates/pptx-edit/tests/yrs_placement.rs`);
+- a transaction appends the ids it deletes (`IdRanges::push` in `src/ids.rs`,
+  `IdSet::push` in `src/id_set.rs`, `TransactionMut::push_delete` and the
+  delete and integration sites in `src/transaction.rs` and `src/block.rs`),
+  noting per client how many of its ranges are still sorted when one lands
+  out of order, and merges only those into the sorted ones
+  (`squash_deletes`, `IdRanges::squash_from`: a few inserted one by one as
+  upstream did, more in one pass) when `apply_update` returns and as the
+  commit starts, after the format cleanup and after the after-transaction
+  callbacks (and in `UndoManager`'s, `src/undo.rs`); `encode_update` writes
+  them sorted at any time. Upstream inserted each in place, so ids deleted
+  out of clock order moved every one after them, quadratic in a transaction
+  deleting many; an update that deletes nothing, or in order, costs no pass
+  over the set, which a room's load fills from its base before replaying
+  every row (tests in `crates/pptx-edit/tests/yrs_hostile.rs`);
+- `TransactionMut::delete` (`src/transaction.rs`) deletes a type's content,
+  and `Item::gc` (`src/block.rs`) collects it, from an explicit stack instead
+  of a call per level, so a deep chain of nested types and the deletion of
+  its top no longer overflow the stack (tests in
+  `crates/pptx-edit/tests/yrs_hostile.rs`).
 
 Undo and garbage collection:
 

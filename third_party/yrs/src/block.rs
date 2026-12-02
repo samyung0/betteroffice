@@ -714,7 +714,7 @@ impl ItemPtr {
     pub(crate) fn delete_as_cleanup(&self, txn: &mut TransactionMut, is_local: bool) {
         txn.delete(*self);
         if is_local {
-            txn.delete_set.insert(*self.id(), self.len());
+            txn.push_delete(*self.id(), self.len());
         }
     }
 
@@ -1002,7 +1002,7 @@ impl Item {
         let self_ptr = ItemPtr::from(&*self);
         match &mut self.content {
             ItemContent::Deleted(len) => {
-                txn.delete_set.insert(self.id, *len);
+                txn.push_delete(self.id, *len);
                 self.mark_as_deleted();
             }
             ItemContent::Doc(parent_doc, doc) => {
@@ -1260,7 +1260,7 @@ impl<'doc> TransactionMut<'doc> {
             gc.clock += offset;
             gc.len -= offset;
         }
-        self.delete_set.insert(gc.id(), gc.len);
+        self.push_delete(gc.id(), gc.len);
         self.insert_set.insert(gc.id(), gc.len);
         self.store.blocks.push(Block::GC(gc));
     }
@@ -1702,20 +1702,25 @@ impl Item {
         info
     }
 
-    pub(crate) fn gc(&mut self, collector: &mut GCCollector, parent_gc: bool) {
-        // Patched for BetterOffice (upstream y-crdt PR #682): a collected type's
-        // children go with it, kept or not, as in Yjs; a kept child left behind
-        // would point into the type's freed branch.
-        if self.is_deleted() && (parent_gc || !self.info.is_keep()) {
-            self.content.gc(collector);
-            let len = self.len();
-            if parent_gc {
-                collector.mark(&self.id);
-            } else {
-                self.content = ItemContent::Deleted(len);
-                self.info.clear_countable();
+    /// Patched for BetterOffice (upstream y-crdt PR #682): a collected type's
+    /// children go with it, kept or not, as in Yjs; a kept child left behind
+    /// would point into the type's freed branch. Its descendants are walked from
+    /// an explicit stack, so deep nesting cannot overflow the thread's stack.
+    pub(crate) fn gc(&mut self, collector: &mut GCCollector) {
+        if !self.is_deleted() || self.info.is_keep() {
+            return;
+        }
+        let mut pending = Vec::new();
+        self.content.take_children(&mut pending);
+        while let Some(mut item) = pending.pop() {
+            if item.is_deleted() {
+                item.content.take_children(&mut pending);
+                collector.mark(&item.id);
             }
         }
+        let len = self.len();
+        self.content = ItemContent::Deleted(len);
+        self.info.clear_countable();
     }
 }
 
@@ -2257,25 +2262,22 @@ impl ItemContent {
         }
     }
 
-    pub(crate) fn gc(&mut self, collector: &mut GCCollector) {
-        match self {
-            ItemContent::Type(branch) => {
-                let mut curr = branch.start.take();
-                while let Some(mut item) = curr {
-                    curr = item.right.clone();
-                    item.gc(collector, true);
-                }
-
-                for (_, ptr) in branch.map.drain() {
-                    curr = Some(ptr);
-                    while let Some(mut item) = curr {
-                        curr = item.left.clone();
-                        item.gc(collector, true);
-                        continue;
-                    }
+    /// Patched for BetterOffice: detaches a type's children, list items and every
+    /// map value with the ones it replaced, into `pending` for [Item::gc].
+    fn take_children(&mut self, pending: &mut Vec<ItemPtr>) {
+        if let ItemContent::Type(branch) = self {
+            let mut curr = branch.start.take();
+            while let Some(item) = curr {
+                curr = item.right;
+                pending.push(item);
+            }
+            for (_, ptr) in branch.map.drain() {
+                curr = Some(ptr);
+                while let Some(item) = curr {
+                    curr = item.left;
+                    pending.push(item);
                 }
             }
-            _ => {}
         }
     }
 }

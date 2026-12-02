@@ -1,4 +1,6 @@
-use crate::block::{Block, BlockRange, Item, ItemContent, ItemPosition, ItemPtr, Prelim, ID};
+use crate::block::{
+    Block, BlockRange, ClientID, Item, ItemContent, ItemPosition, ItemPtr, Prelim, ID,
+};
 use crate::block_store::Work;
 use crate::branch::{Branch, BranchPtr};
 use crate::doc::DocAddr;
@@ -457,6 +459,10 @@ pub struct TransactionMut<'doc> {
     pub(crate) insert_set: IdSet,
     /// Patched for BetterOffice (Q549): see [Self::redundant_deletes].
     pub(crate) redundant_deletes: IdSet,
+    /// Patched for BetterOffice: per client whose deleted ranges an append left out of order
+    /// since the last sort, how many of them are still sorted (in [Self::delete_set], then in
+    /// [Self::redundant_deletes]).
+    unsorted_deletes: [HashMap<ClientID, usize>; 2],
     pub(crate) cleanups: IdSet,
     /// All types that were directly modified (property added or child inserted/deleted).
     /// New types are not included in this Set.
@@ -519,6 +525,7 @@ impl<'doc> TransactionMut<'doc> {
             merge_blocks: Vec::default(),
             delete_set: IdSet::new(),
             redundant_deletes: IdSet::new(),
+            unsorted_deletes: Default::default(),
             insert_set: IdSet::new(),
             cleanups: IdSet::new(),
             after_state: OnceCell::new(),
@@ -577,13 +584,38 @@ impl<'doc> TransactionMut<'doc> {
     /// Patched for BetterOffice (Epo 2026-11-04, Q549): what the updates this transaction
     /// applied name as deleted that this replica held deleted already. The transaction's
     /// [Self::delete_set] leaves them out, so its own update does not tell a peer of them.
+    /// Sorted as [Self::delete_set] is.
     pub fn redundant_deletes(&self) -> &IdSet {
         &self.redundant_deletes
     }
 
     /// Data about deletions performed in the scope of current transaction.
+    ///
+    /// Patched for BetterOffice: deleted ids are appended as they come, and those out of order
+    /// merged into the sorted ones when [Self::apply_update] returns and when the transaction
+    /// commits. Between local edits of an open transaction the ranges may be out of order.
     pub fn delete_set(&self) -> &IdSet {
         &self.delete_set
+    }
+
+    /// Patched for BetterOffice: appends a deleted range to [Self::delete_set], noting the client
+    /// when the append breaks the order of its ranges.
+    pub(crate) fn push_delete(&mut self, id: ID, len: u32) {
+        if let Some(sorted) = self.delete_set.push(id, len) {
+            self.unsorted_deletes[0].entry(id.client).or_insert(sorted);
+        }
+    }
+
+    /// Patched for BetterOffice: sorts and merges the deleted ids appended out of order since the
+    /// last sort. Nothing to do when every append landed after the ranges before it.
+    pub(crate) fn squash_deletes(&mut self) {
+        let [deleted, redundant] = &mut self.unsorted_deletes;
+        for (client, sorted) in deleted.drain() {
+            self.delete_set.squash_from(client, sorted);
+        }
+        for (client, sorted) in redundant.drain() {
+            self.redundant_deletes.squash_from(client, sorted);
+        }
     }
 
     /// Returns origin of the transaction if any was defined. Read-write transactions can get an
@@ -655,7 +687,16 @@ impl<'doc> TransactionMut<'doc> {
             .filter_map(|(client, ranges)| Some((*client, ranges.clock_start()?)))
             .collect();
         store.write_blocks_since(diff, encoder);
-        self.delete_set.encode(encoder);
+        // Patched for BetterOffice: sorted, as every update is, between local edits too.
+        if self.unsorted_deletes[0].is_empty() {
+            self.delete_set.encode(encoder);
+        } else {
+            let mut deleted = self.delete_set.clone();
+            for (client, sorted) in &self.unsorted_deletes[0] {
+                deleted.squash_from(*client, *sorted);
+            }
+            deleted.encode(encoder);
+        }
     }
 
     /// Applies given `id_set` onto current transaction to run multi-range deletion.
@@ -704,8 +745,14 @@ impl<'doc> TransactionMut<'doc> {
                                         let start = block.clock_start().max(clock);
                                         let end =
                                             (block.clock_start() + block.len()).min(clock_end);
-                                        self.redundant_deletes
-                                            .insert(ID::new(*client, start), end - start);
+                                        if let Some(sorted) = self
+                                            .redundant_deletes
+                                            .push(ID::new(*client, start), end - start)
+                                        {
+                                            self.unsorted_deletes[1]
+                                                .entry(*client)
+                                                .or_insert(sorted);
+                                        }
                                     }
                                     if !block.is_deleted() {
                                         if let Some(item) = block.as_item() {
@@ -767,73 +814,15 @@ impl<'doc> TransactionMut<'doc> {
 
     /// Delete item under given pointer.
     /// Returns true if block was successfully deleted, false if it was already deleted in the past.
-    pub(crate) fn delete(&mut self, mut item: ItemPtr) -> bool {
-        let mut recurse = Vec::new();
-        let mut result = false;
-
-        let ptr = item.clone();
-        let store = self.store.deref();
-        if !item.is_deleted() {
-            if item.parent_sub.is_none() && item.is_countable() {
-                if let TypePtr::Branch(mut parent) = item.parent {
-                    parent.block_len -= item.len();
-                    parent.content_len -= item.content_len(store.offset_kind);
-                }
-            }
-
-            item.mark_as_deleted();
-            self.delete_set.insert(item.id.clone(), item.len());
-            if let Some(parent) = item.parent.as_branch() {
-                self.add_changed_type(*parent, item.parent_sub.clone());
-            } else {
-                // parent has been GC'ed
-            }
-
-            match &mut item.content {
-                ItemContent::Doc(_, doc) => {
-                    let subdocs = self.subdocs.get_or_init();
-                    let addr = doc.addr();
-                    if subdocs.added.remove(&addr).is_none() {
-                        subdocs.removed.insert(addr, doc.clone());
-                    }
-                }
-                ItemContent::Type(inner) => {
-                    let branch_ptr = BranchPtr::from(inner);
-                    #[cfg(feature = "weak")]
-                    if let crate::types::TypeRef::WeakLink(source) = &branch_ptr.type_ref {
-                        source.unlink_all(self, branch_ptr);
-                    }
-                    let mut ptr = branch_ptr.start;
-                    self.changed.remove(&TypePtr::Branch(branch_ptr));
-
-                    while let Some(item) = ptr.as_deref() {
-                        if !item.is_deleted() {
-                            recurse.push(ptr.unwrap());
-                        }
-
-                        ptr = item.right.clone();
-                    }
-
-                    for ptr in branch_ptr.map.values() {
-                        recurse.push(ptr.clone());
-                    }
-                }
-                _ => { /* nothing to do for other content types */ }
-            }
-            if item.info.is_linked() {
-                // notify links that current element has been removed
-                if let Some(linked_by) = self.store.linked_by.remove(&item) {
-                    for link in linked_by {
-                        self.add_changed_type(link, item.parent_sub.clone());
-                    }
-                }
-            }
-            result = true;
-        }
-
-        for &ptr in recurse.iter() {
+    ///
+    /// Patched for BetterOffice: a deleted type's content is deleted depth first from an explicit
+    /// stack, not by recursion, so a deeply nested document cannot overflow the thread's stack.
+    pub(crate) fn delete(&mut self, item: ItemPtr) -> bool {
+        let mut pending = Vec::new();
+        let result = self.delete_one(item, &mut pending);
+        while let Some(ptr) = pending.pop() {
             let id = *ptr.id();
-            if !self.delete(ptr) {
+            if !self.delete_one(ptr, &mut pending) {
                 // Whis will be gc'd later and we want to merge it if possible
                 // We try to merge all deleted items after each transaction,
                 // but we have no knowledge about that this needs to be merged
@@ -841,8 +830,73 @@ impl<'doc> TransactionMut<'doc> {
                 self.merge_blocks.push(id);
             }
         }
-
         result
+    }
+
+    /// Patched for BetterOffice: [Self::delete] of `item` alone. Its content goes onto `pending`,
+    /// its first child on top.
+    fn delete_one(&mut self, mut item: ItemPtr, pending: &mut Vec<ItemPtr>) -> bool {
+        if item.is_deleted() {
+            return false;
+        }
+        let store = self.store.deref();
+        if item.parent_sub.is_none() && item.is_countable() {
+            if let TypePtr::Branch(mut parent) = item.parent {
+                parent.block_len -= item.len();
+                parent.content_len -= item.content_len(store.offset_kind);
+            }
+        }
+
+        item.mark_as_deleted();
+        self.push_delete(item.id, item.len());
+        if let Some(parent) = item.parent.as_branch() {
+            self.add_changed_type(*parent, item.parent_sub.clone());
+        } else {
+            // parent has been GC'ed
+        }
+
+        let mut children = Vec::new();
+        match &mut item.content {
+            ItemContent::Doc(_, doc) => {
+                let subdocs = self.subdocs.get_or_init();
+                let addr = doc.addr();
+                if subdocs.added.remove(&addr).is_none() {
+                    subdocs.removed.insert(addr, doc.clone());
+                }
+            }
+            ItemContent::Type(inner) => {
+                let branch_ptr = BranchPtr::from(inner);
+                #[cfg(feature = "weak")]
+                if let crate::types::TypeRef::WeakLink(source) = &branch_ptr.type_ref {
+                    source.unlink_all(self, branch_ptr);
+                }
+                let mut ptr = branch_ptr.start;
+                self.changed.remove(&TypePtr::Branch(branch_ptr));
+
+                while let Some(item) = ptr.as_deref() {
+                    if !item.is_deleted() {
+                        children.push(ptr.unwrap());
+                    }
+
+                    ptr = item.right.clone();
+                }
+
+                for ptr in branch_ptr.map.values() {
+                    children.push(ptr.clone());
+                }
+            }
+            _ => { /* nothing to do for other content types */ }
+        }
+        if item.info.is_linked() {
+            // notify links that current element has been removed
+            if let Some(linked_by) = self.store.linked_by.remove(&item) {
+                for link in linked_by {
+                    self.add_changed_type(link, item.parent_sub.clone());
+                }
+            }
+        }
+        pending.extend(children.into_iter().rev());
+        true
     }
 
     /// Patched for BetterOffice: counts the integration work of this transaction
@@ -957,6 +1011,8 @@ impl<'doc> TransactionMut<'doc> {
             }
         }
 
+        // Patched for BetterOffice: the ids this update deleted, sorted once.
+        self.squash_deletes();
         Ok(())
     }
 
@@ -1106,6 +1162,8 @@ impl<'doc> TransactionMut<'doc> {
             return;
         }
         self.committed = true;
+        // Patched for BetterOffice: observers, the collection and the update read them sorted.
+        self.squash_deletes();
 
         // 2. emit 'beforeObserverCalls'
         if let Some(mut events) = self.store.events.take() {
@@ -1119,6 +1177,7 @@ impl<'doc> TransactionMut<'doc> {
 
         if self.needs_cleanup && self.store.cleanup_formatting {
             self.cleanup_fmt();
+            self.squash_deletes();
         }
 
         // 4. emit 'afterTransaction'
@@ -1126,6 +1185,8 @@ impl<'doc> TransactionMut<'doc> {
             events.emit_after_transaction(self);
             self.store.events = Some(events);
         }
+        // Patched for BetterOffice: what the cleanup and those observers deleted.
+        self.squash_deletes();
 
         // 5. try GC delete set
         if !self.store.skip_gc {

@@ -406,6 +406,8 @@ where
     }
 
     fn handle_after_transaction(inner: &mut Inner<M>, txn: &mut TransactionMut) {
+        // Patched for BetterOffice: an earlier observer may have deleted more.
+        txn.squash_deletes();
         if Self::should_skip(inner, txn) {
             if inner.adopting {
                 Self::adopt(inner, txn);

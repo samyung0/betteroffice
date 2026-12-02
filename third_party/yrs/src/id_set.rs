@@ -268,6 +268,23 @@ impl IdSet {
             .insert(id.clock..(id.clock + len));
     }
 
+    /// Patched for BetterOffice: [IdRange::push] of `id`'s range, in O(1). When
+    /// it breaks the order of the client's ranges, returns how many of them are
+    /// still sorted, for [Self::squash_from].
+    pub(crate) fn push(&mut self, id: ID, len: u32) -> Option<usize> {
+        self.0
+            .entry(id.client)
+            .or_default()
+            .push(id.clock..(id.clock + len))
+    }
+
+    /// Patched for BetterOffice: [IdRange::squash_from] of `client`'s ranges.
+    pub(crate) fn squash_from(&mut self, client: ClientID, sorted: usize) {
+        if let Some(ranges) = self.0.clients_mut().get_mut(&client) {
+            ranges.squash_from(sorted);
+        }
+    }
+
     /// Inserts a new ID `range` corresponding with a given `client`.
     pub fn insert_range(&mut self, client: ClientID, range: IdRange) {
         match self.0.clients_mut().entry(client) {

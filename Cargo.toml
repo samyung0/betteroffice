@@ -81,7 +81,10 @@ betteroffice-vsdx = { path = "crates/betteroffice-vsdx", version = "0.5.1" }
 #   `UpdateError::WorkBudgetExceeded`) stops integration past a budget; the
 #   commit is skipped while a panic unwinds through a transaction; a commit
 #   removes the blocks it merged around its deleted ranges in one pass per
-#   client, not one per range;
+#   client, not one per range; a transaction appends the ids it deletes and
+#   merges those that came out of order into the sorted ones, not each in
+#   place; a type's content is deleted and collected from an explicit stack,
+#   not by recursion;
 # - Undo and Redo: `follow_redone` (src/store.rs) keeps the offset into a
 #   redone item as Yjs does, so a position inside text Undo and Redo restored
 #   stays on its unit and Undo after a delete, Undo and Redo removes only its

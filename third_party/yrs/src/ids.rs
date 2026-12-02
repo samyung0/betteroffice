@@ -577,6 +577,79 @@ impl IdRanges<()> {
         self.insert_with(range, ());
     }
 
+    /// Patched for BetterOffice: appends `range` in O(1), merged into the last
+    /// entry when they touch. When the ranges were sorted and apart and this
+    /// one breaks that, returns how many leading entries still are; they stay
+    /// so until [Self::squash_from].
+    pub(crate) fn push(&mut self, range: Range<u32>) -> Option<usize> {
+        if range.start >= range.end {
+            return None;
+        }
+        let len = self.0.len();
+        let Some((last, _)) = self.0.last_mut() else {
+            self.0.push((range, ()));
+            return None;
+        };
+        if range.start <= last.end && range.end >= last.start {
+            last.start = last.start.min(range.start);
+            last.end = last.end.max(range.end);
+            let start = last.start;
+            return (len > 1 && self.0[len - 2].0.end >= start).then_some(len - 1);
+        }
+        let after = range.start > last.end;
+        self.0.push((range, ()));
+        (!after).then_some(len)
+    }
+
+    /// Patched for BetterOffice: sorts the entries past the first `sorted`
+    /// (sorted and apart) and merges them in, coalescing those that overlap or
+    /// touch. A few are inserted one by one, each moving the entries after it
+    /// once, as upstream's insert did; more go in one pass that copies the
+    /// entries from where the first lands, so many out of order stay linear.
+    pub(crate) fn squash_from(&mut self, sorted: usize) {
+        const FEW: usize = 8;
+        if sorted >= self.0.len() {
+            return;
+        }
+        if self.0.len() - sorted <= FEW {
+            let appended: SmallVec<[(Range<u32>, ()); FEW]> = self.0.drain(sorted..).collect();
+            for (range, _) in appended {
+                self.insert(range);
+            }
+            return;
+        }
+        let mut appended: Vec<Range<u32>> =
+            self.0.drain(sorted..).map(|(range, _)| range).collect();
+        appended.sort_unstable_by_key(|range| range.start);
+        let from = self
+            .0
+            .partition_point(|(range, _)| range.end < appended[0].start);
+        let kept: Vec<(Range<u32>, ())> = self.0.drain(from..).collect();
+        let mut rest = kept.as_slice();
+        for range in appended {
+            let before = rest.partition_point(|(kept, _)| kept.end < range.start);
+            self.0.extend(rest[..before].iter().cloned());
+            rest = &rest[before..];
+            let last = match self.0.last_mut() {
+                Some((last, _)) if range.start <= last.end => {
+                    last.end = last.end.max(range.end);
+                    last
+                }
+                _ => {
+                    self.0.push((range, ()));
+                    &mut self.0.last_mut().unwrap().0
+                }
+            };
+            let joined = rest.partition_point(|(kept, _)| kept.start <= last.end);
+            if joined > 0 {
+                last.start = last.start.min(rest[0].0.start);
+                last.end = last.end.max(rest[joined - 1].0.end);
+                rest = &rest[joined..];
+            }
+        }
+        self.0.extend(rest.iter().cloned());
+    }
+
     /// Construct from an iterator of `Range<u32>` values.
     /// Each range is inserted individually, so overlapping / adjacent ranges
     /// are coalesced automatically.
