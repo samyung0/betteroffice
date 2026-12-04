@@ -136,9 +136,12 @@ debug = "line-tables-only"
 opt-level = "s"
 lto = true
 
+# fontpack.wasm decodes every packed face a DOCX open measures with, on the
+# open's path: at opt-level 3 it decodes a CJK document's ten faces and slices
+# (2.4 MB to 5.5 MB) in 83 ms instead of 150-167 ms, for 26 KB more wasm.
 [profile.fonts-decoder]
 inherits = "release"
-opt-level = "z"
+opt-level = 3
 codegen-units = 1
 panic = "abort"
 strip = "symbols"

@@ -47,7 +47,7 @@ const features = [
   '--enable-reference-types',
   '--enable-multivalue',
 ];
-const optimize = spawnSync('wasm-opt', ['-Oz', ...features, artifact, '-o', optimized], {
+const optimize = spawnSync('wasm-opt', ['-O3', ...features, artifact, '-o', optimized], {
   cwd: root,
   stdio: 'inherit',
 });
