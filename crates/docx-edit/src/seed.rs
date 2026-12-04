@@ -4732,7 +4732,7 @@ pub fn seed_parsed_docx(
     use yrs::updates::decoder::Decode;
     document.set_package(Some(PackageContext::new(&envelope)));
     let seed = EditingDoc::new(SEED_CLIENT_ID);
-    let (fonts, sequences) = seed_lowered(&seed, envelope)?;
+    let (fonts, sequences) = seed_lowered(&seed, envelope, true)?;
     seed_opaque_sequences(&seed, &sequences);
     let update = yrs::Update::decode_v1(&seed.encode_state_as_update_v1())
         .map_err(|error| error.to_string())?;
@@ -4744,22 +4744,37 @@ pub fn seed_parsed_docx(
     Ok(fonts)
 }
 
-/// Seeds under `document`'s own client, for a view that never stores its
-/// state; keeps update decoding out of the viewer build.
+/// Seeds under `document`'s own client, without decoding an update.
 pub fn seed_parsed_docx_in_place(
     document: &EditingDoc,
     envelope: docx_parse::S9WireEnvelope,
 ) -> Result<Vec<String>, String> {
-    let (fonts, sequences) = seed_lowered(document, envelope)?;
+    let (fonts, sequences) = seed_lowered(document, envelope, true)?;
     view_opaque_sequences(document, &sequences);
     Ok(fonts)
 }
 
+/// Seeds a read-only view's `document`, which never stores or saves its
+/// state, as [`seed_parsed_docx_in_place`] does but without the fonts the
+/// package names (a view never reads them) and without keeping the source
+/// JSON of fields, shapes, charts and controls in wire order: their stored
+/// strings list keys sorted instead, and every reader parses them.
+pub fn seed_parsed_docx_for_view(
+    document: &EditingDoc,
+    envelope: docx_parse::S9WireEnvelope,
+) -> Result<(), String> {
+    let (_, sequences) = seed_lowered(document, envelope, false)?;
+    view_opaque_sequences(document, &sequences);
+    Ok(())
+}
+
 /// Seeds `document`'s stories; returns the fonts they name and the sequences
-/// whose SEQ fields keep their cached results.
+/// whose SEQ fields keep their cached results. Only with `source` are the
+/// package's fonts walked and source JSON kept in wire order.
 fn seed_lowered(
     document: &EditingDoc,
     mut envelope: docx_parse::S9WireEnvelope,
+    source: bool,
 ) -> Result<(Vec<String>, Vec<String>), String> {
     let media = std::mem::take(&mut envelope.document.package.media_entries);
     let mut media_parts = HashMap::new();
@@ -4769,10 +4784,12 @@ fn seed_lowered(
             .or_insert(file.path.as_str());
     }
     let mut referenced_fonts = BTreeSet::new();
-    collect_font_table_fonts(&envelope, &mut referenced_fonts);
     let parsed = serde_json::to_value(&envelope.document).map_err(|error| error.to_string())?;
-    collect_fonts_from_value(&parsed, &mut referenced_fonts);
-    let source_json = if needs_source_json(&parsed) {
+    if source {
+        collect_font_table_fonts(&envelope, &mut referenced_fonts);
+        collect_fonts_from_value(&parsed, &mut referenced_fonts);
+    }
+    let source_json = if source && needs_source_json(&parsed) {
         let serialized =
             serde_json::to_string(&envelope.document).map_err(|error| error.to_string())?;
         let ordered: OrderedValue =
