@@ -34,6 +34,8 @@ impl DocxViewDocument {
         let envelope = parse_docx_for_edit(bytes).map_err(js_error)?;
         let request = layout_request(&envelope.document.package).to_string();
         let engine = EngineSession::new(1);
+        // A view lays out once: nothing reuses its passes.
+        engine.skip_layout_fingerprints();
         engine.set_media(package_media(&envelope));
         seed_parsed_docx_in_place(engine.doc(), envelope).map_err(js_error)?;
         Ok(Self {

@@ -976,6 +976,9 @@ pub struct EngineSession {
     /// unresolved and paints nothing.
     media: RefCell<HashMap<String, String>>,
     region_fast_path: Cell<(u64, Option<&'static str>)>,
+    /// Whether region passes fingerprint their measured blocks for a later
+    /// pass to reuse; a read-only view lays out once and turns this off.
+    fingerprints: Cell<bool>,
 }
 
 /// Resolves `media:<part>` image sources in lowered blocks.
@@ -1431,7 +1434,16 @@ impl EngineSession {
             unbuilt_input: RefCell::new(None),
             media: RefCell::new(HashMap::new()),
             region_fast_path: Cell::new((0, None)),
+            fingerprints: Cell::new(true),
         }
+    }
+
+    /// For a read-only view, which lays its document out once and never
+    /// again: region passes skip fingerprinting their measured blocks (a
+    /// serialization of every block that only a later pass's reuse reads)
+    /// and leave no arena for one to reuse.
+    pub fn skip_layout_fingerprints(&self) {
+        self.fingerprints.set(false);
     }
 
     /// Attaches the source package's media (part path to display data URL)
@@ -1754,15 +1766,18 @@ impl EngineSession {
         let request: RegionLayoutInput =
             serde_json::from_str(input_json).map_err(|error| format!("parse: {error}"))?;
         let (input, regions, notes, measurement, render_env, body_story) = request.split();
-        let mut blocks = input
-            .measured
-            .into_iter()
-            .map(|measured| measured.block)
-            .collect::<Vec<_>>();
+        let default_family =
+            docx_layout::measure_blocks::default_font_family(&measurement.defaults);
         // Han text without a language of its own takes the document default
         // East Asian language's faces (#2246).
         let mut collector = docx_layout::measure_blocks::FontRequirementCollector::default();
         collector.prefer_east_asian_language(render_env["docDefaultLanguage"]["eastAsia"].as_str());
+        // The request's own blocks, then each story's where it is lowered: no
+        // story's blocks are copied.
+        collector.collect(
+            input.measured.iter().map(|measured| &measured.block),
+            default_family,
+        );
         if let Some(body_story) = body_story {
             let render_env: RenderEnv = serde_json::from_value(render_env)
                 .map_err(|error| format!("parse render environment: {error}"))?;
@@ -1793,16 +1808,12 @@ impl EngineSession {
                 format!("{prefix}:{}", content.id)
             }));
             for story in stories {
-                let mut story_blocks = self
-                    .with_lowered_story(&story, &render_env, <[LayoutBlock]>::to_vec)
-                    .map_err(|error| error.to_string())?;
-                blocks.append(&mut story_blocks);
+                self.with_lowered_story(&story, &render_env, |blocks| {
+                    collector.collect(blocks, default_family);
+                })
+                .map_err(|error| error.to_string())?;
             }
         }
-        collector.collect(
-            &blocks,
-            docx_layout::measure_blocks::default_font_family(&measurement.defaults),
-        );
         let requirements: Vec<_> = collector.finish().into_values().collect();
         serde_json::to_string(&requirements).map_err(|error| format!("serialize: {error}"))
     }
@@ -2064,6 +2075,7 @@ impl EngineSession {
         }
         let block_fingerprints = match block_fingerprints {
             Some(fingerprints) => fingerprints,
+            None if !self.fingerprints.get() => vec![0; input.measured.len()],
             None => measured_fingerprints(&input)?,
         };
         let refs = input
@@ -2206,7 +2218,8 @@ impl EngineSession {
         }));
         // Only the region-measured arena may seed the next pass's reuse walk.
         self.pagination.borrow_mut().measured_with =
-            (resident_body && !partial).then_some(measurement_fingerprint);
+            (resident_body && !partial && self.fingerprints.get())
+                .then_some(measurement_fingerprint);
         self.edits.borrow_mut().outside_body = false;
         Ok(notes_converged)
     }
