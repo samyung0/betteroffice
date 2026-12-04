@@ -2,7 +2,7 @@
 #[cfg(target_arch = "wasm32")]
 use wasm_alloc as _;
 
-use docx_edit::{EngineSession, package_media, parse_docx_for_edit, seed_parsed_docx_in_place};
+use docx_edit::{EngineSession, package_media, parse_docx_for_edit, seed_parsed_docx_for_view};
 use docx_layout::display_list::{ResidentDisplayInput, px};
 use docx_parse::S9PackageWire;
 use docx_parse::section::SectionProperties;
@@ -34,8 +34,10 @@ impl DocxViewDocument {
         let envelope = parse_docx_for_edit(bytes).map_err(js_error)?;
         let request = layout_request(&envelope.document.package).to_string();
         let engine = EngineSession::new(1);
+        // A view lays out once: nothing reuses its passes.
+        engine.skip_layout_fingerprints();
         engine.set_media(package_media(&envelope));
-        seed_parsed_docx_in_place(engine.doc(), envelope).map_err(js_error)?;
+        seed_parsed_docx_for_view(engine.doc(), envelope).map_err(js_error)?;
         Ok(Self {
             engine,
             request,
@@ -351,6 +353,8 @@ fn js_error(error: impl std::fmt::Display) -> JsValue {
 #[cfg(test)]
 mod tests {
     use super::*;
+    // The reference seed: fonts walked and source JSON kept in wire order.
+    use docx_edit::seed_parsed_docx_in_place;
 
     #[test]
     fn a_document_with_footnotes_lays_out() {
@@ -435,6 +439,9 @@ mod tests {
     /// in two fixtures the text of a few numbers differs from the engine's
     /// own values, which the paged build keeps (and the editor paints); those
     /// compare within 4 ULP once parsed, every other fixture byte-identical.
+    /// The round trip's engine is seeded in full (fonts walked, source JSON
+    /// in wire order), so the view's lighter seed is checked on the fields,
+    /// controls, shapes, charts and text boxes these fixtures hold.
     #[test]
     fn paged_display_list_matches_the_json_round_trip() {
         let fixtures: [(&str, &[u8], bool); 8] = [
